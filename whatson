@@ -90,6 +90,27 @@ cliamp_stream() {
 
 player_running() { pgrep -x cliamp >/dev/null; }
 
+# cliamp's MPRIS PlaybackStatus: Playing, Paused or Stopped ("" if unknown).
+# Its audio stream stays open while paused, so the stream can't tell us.
+cliamp_mpris_status() {
+  busctl --user get-property org.mpris.MediaPlayer2.cliamp /org/mpris/MediaPlayer2 \
+    org.mpris.MediaPlayer2.Player PlaybackStatus 2>/dev/null | sed -n 's/^s "\(.*\)"$/\1/p'
+}
+
+# Is cliamp running and actually playing? MPRIS first; without it, a stream
+# that isn't corked.
+cliamp_playing() {
+  player_running || return 1
+  local mpris stream
+  mpris=$(cliamp_mpris_status)
+  if [[ -n $mpris ]]; then
+    [[ $mpris == Playing ]]
+    return
+  fi
+  stream=$(cliamp_stream)
+  [[ -n $stream && ${stream#* } == false ]]
+}
+
 # ---------------------------------------------------------------- recognition
 
 # Record one sample and ask Shazam. Prints "artist<TAB>title" on a match.
@@ -225,12 +246,11 @@ cmd_identify() {
 # Sleep between samples, but notice cliamp pausing, stopping or closing within
 # a couple of seconds, so the widget's equalizer stops with it.
 wait_for_next_sample() {
-  local waited=0 stream
+  local waited=0
   while ((waited < INTERVAL)); do
     sleep 2
     waited=$((waited + 2))
-    stream=$(cliamp_stream)
-    if ! player_running || [[ -z $stream || ${stream#* } == true ]]; then
+    if ! cliamp_playing; then
       write_state
       return
     fi
@@ -238,7 +258,7 @@ wait_for_next_sample() {
 }
 
 cmd_watch() {
-  need parec songrec jq flock timeout pactl pgrep
+  need parec songrec jq flock timeout pactl pgrep busctl
   mkdir -p "$RUNTIME_DIR" "$DATA_DIR"
   migrate_history
 
@@ -248,13 +268,12 @@ cmd_watch() {
   trap 'rm -f "$WATCH_PID" "${TMP_WAV:-}"; write_state' EXIT
   trap 'exit 0' TERM INT
 
-  local last_player="" stream match artist title
+  local last_player="" match artist title
   while :; do
-    stream=$(cliamp_stream)
     # Nothing to identify while cliamp is closed, stopped or paused.
-    if ! player_running || [[ -z $stream || ${stream#* } == true ]]; then
+    if ! cliamp_playing; then
       [[ $last_player == idle ]] || { last_player=idle; write_state; }
-      sleep 5
+      sleep 3
       continue
     fi
     [[ $last_player == playing ]] || { last_player=playing; write_state; }
@@ -286,12 +305,10 @@ cmd_watch() {
 cmd_status() {
   local listening=false watching=false player=false notify=true
   local cur_time=0 cur_artist="" cur_title="" fresh=false now
-  local playing=false song_playing=false misses=0 stream
+  local playing=false song_playing=false music=false misses=0
   now=$(date +%s)
   player_running && player=true
-  # Playing: cliamp has an audio stream and it isn't paused.
-  stream=$(cliamp_stream)
-  [[ $player == true && -n $stream && ${stream#* } == false ]] && playing=true
+  [[ $player == true ]] && cliamp_playing && playing=true
   misses=$(cat "$MISSES_FILE" 2>/dev/null || echo 0)
   [[ $misses =~ ^[0-9]+$ ]] || misses=0
   [[ -f $BUSY_FILE ]] && kill -0 "$(cat "$BUSY_FILE" 2>/dev/null)" 2>/dev/null && listening=true
@@ -301,7 +318,10 @@ cmd_status() {
     IFS=$'\t' read -r cur_time cur_artist cur_title <"$CURRENT_FILE"
     ((now - ${cur_time:-0} <= FRESH_SECONDS)) && fresh=true
   fi
-  [[ $playing == true && $fresh == true ]] && ((misses < MISSES_FOR_NO_SONG)) && song_playing=true
+  # music: the last samples were a song (not talk or ads), whether or not
+  # cliamp is paused right now. songPlaying: that, and cliamp is playing.
+  [[ $fresh == true ]] && ((misses < MISSES_FOR_NO_SONG)) && music=true
+  [[ $playing == true && $music == true ]] && song_playing=true
 
   local recent='[]'
   [[ -s $HISTORY_FILE ]] && recent=$(tail -n 20 "$HISTORY_FILE" | tac | jq -R -s -c '
@@ -309,11 +329,11 @@ cmd_status() {
       | {time: .[0], artist: (.[1] // ""), title: (.[2] // ""), plays: ((.[3] // "1") | tonumber? // 1)})')
 
   jq -cn --argjson player "$player" --argjson playing "$playing" \
-    --argjson songPlaying "$song_playing" --argjson listening "$listening" \
+    --argjson songPlaying "$song_playing" --argjson music "$music" --argjson listening "$listening" \
     --argjson watching "$watching" --argjson notify "$notify" \
     --arg artist "$cur_artist" --arg title "$cur_title" \
     --argjson since "${cur_time:-0}" --argjson fresh "$fresh" --argjson recent "$recent" '
-    {player: $player, playing: $playing, songPlaying: $songPlaying, listening: $listening, watching: $watching, notify: $notify,
+    {player: $player, playing: $playing, music: $music, songPlaying: $songPlaying, listening: $listening, watching: $watching, notify: $notify,
      current: (if $title == "" then null else {artist: $artist, title: $title, since: $since, fresh: $fresh} end),
      recent: $recent}'
 }

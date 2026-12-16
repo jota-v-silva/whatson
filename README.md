@@ -27,8 +27,8 @@ the world clock:
   notifications on or off
 
 The icon dims while a manual identify is listening. The small equalizer
-beside the song moves while a song is playing. It stops when cliamp is paused
-or stopped, after two samples in a row without a match (about a minute of talk,
+beside the song moves while a song is playing. It stops as soon as cliamp is
+paused or stopped (read from cliamp's MPRIS status), after two samples in a row without a match (about a minute of talk,
 jingles or ads), or when the song hasn't been heard for 5 minutes.
 
 ## Commands
@@ -110,6 +110,7 @@ remove those with `rm -r ~/.local/share/whatson` and `sudo pacman -Rs songrec`.
   way. If cliamp's stream can't be found it falls back to everything on the
   default output.
 - It pauses while cliamp is closed, stopped or paused, and doesn't contact
-  Shazam then. While playing it sends about two requests a minute.
+  Shazam then. Paused is read from cliamp's MPRIS status: its audio stream
+  stays open while paused, so the stream alone can't tell. While playing it sends about two requests a minute.
 - Speech is filtered by Shazam not matching it. A DJ talking over the start of
   a song can still be recognised as that song, which is right.

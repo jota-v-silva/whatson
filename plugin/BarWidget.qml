@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import Quickshell
 import Quickshell.Io
+import Quickshell.Services.Mpris
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
@@ -41,9 +42,19 @@ Panel {
   readonly property bool notificationsOn: notifyOverride !== null ? notifyOverride : status.notify !== false
   readonly property var current: status.current || null
   readonly property bool currentFresh: current !== null && current.fresh === true
+  // cliamp's MPRIS player, so a pause stops the equalizer the moment it
+  // happens rather than when the state file next changes.
+  readonly property var cliampPlayer: {
+    var players = Mpris.players ? Mpris.players.values : []
+    for (var i = 0; i < players.length; i++) {
+      if (String(players[i].dbusName || "").toLowerCase().indexOf("cliamp") !== -1) return players[i]
+    }
+    return null
+  }
+  readonly property bool cliampPlaying: cliampPlayer ? cliampPlayer.isPlaying === true : status.playing === true
   // cliamp is playing (not paused or stopped) and the last samples were a
   // song, not talk or ads: the equalizer moves.
-  readonly property bool songPlaying: status.songPlaying === true
+  readonly property bool songPlaying: cliampPlaying && status.music === true
 
   // A few bars bouncing out of step while a song plays, settling into short
   // still bars when it doesn't. It only moves while the card is open, and not
