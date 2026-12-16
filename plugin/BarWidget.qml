@@ -1,104 +1,343 @@
 import QtQuick
+import QtQuick.Controls
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
-// Shows a music icon while cliamp is running. Left click records ~12 s of the
-// speakers and identifies the song (whatson identify); right click shows the
-// last ten; middle click turns identify's notifications on or off. The icon
-// dims while it is listening.
-BarWidget {
+// What's playing in cliamp, the way the world clock shows the time elsewhere:
+// a bar icon whose tooltip names the song, opening a card with the current
+// song, the last few, and the history on request.
+//
+// The songs come from whatson-watch.service (`whatson watch`), which keeps
+// $XDG_RUNTIME_DIR/whatson/state.json up to date; this only reads that file.
+//
+// Bar icon: left click opens the card, right click identifies now, middle
+// click turns notifications on or off.
+// Card keys: H shows or hides the history, I identifies now, Esc closes.
+Panel {
   id: root
   moduleName: "jota-silva.whatson"
+  ipcTarget: "jota-silva.whatson"
 
   readonly property string whatson: Quickshell.env("HOME") + "/.local/bin/whatson"
+  readonly property string statePath: (Quickshell.env("XDG_RUNTIME_DIR") || "/run/user/1000") + "/whatson/state.json"
 
-  property bool playerRunning: false
-  property bool listening: false
-  property string lastSong: ""
-  property bool notificationsOn: true
+  readonly property int recentCount: 3
+  readonly property int historyCount: 20
 
-  // Song titles come from the network: keep them short and markup-free before
-  // they reach the bar's tooltip.
+  property var status: ({})
+  property bool showHistory: false
+  property bool toggling: false
+
+  readonly property bool playerRunning: status.player === true
+  readonly property bool listening: status.listening === true || identifyProc.running
+  readonly property bool watching: status.watching === true
+  readonly property bool notificationsOn: status.notify !== false
+  readonly property var current: status.current || null
+  readonly property bool currentFresh: current !== null && current.fresh === true
+  // History, newest first, without the song that is playing now.
+  readonly property var played: {
+    var list = Array.isArray(status.recent) ? status.recent : []
+    if (current && currentFresh && list.length > 0 && sameSong(list[0], current)) list = list.slice(1)
+    return list.slice(0, historyCount)
+  }
+  readonly property var shownSongs: played.slice(0, showHistory ? historyCount : recentCount)
+
+  readonly property color foreground: bar ? bar.foreground : Commons.Color.foreground
+  readonly property color dim: Qt.darker(foreground, 1.55)
+  readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
+
+  // Song names come from the network: plain text everywhere, and nothing
+  // markup-shaped or overlong reaches the bar's tooltip.
   function plain(value) {
     return String(value || "").replace(/[<>&]/g, "").slice(0, 200)
   }
-
-  function refresh() {
-    if (!statusProc.running) statusProc.running = true
+  function songText(song) {
+    if (!song) return ""
+    var artist = plain(song.artist), title = plain(song.title)
+    return artist !== "" ? artist + " — " + title : title
+  }
+  function sameSong(a, b) {
+    return String(a.artist).toLowerCase() === String(b.artist).toLowerCase()
+        && String(a.title).toLowerCase() === String(b.title).toLowerCase()
   }
 
-  visible: playerRunning
+  readonly property string hoverText: {
+    if (listening && !current) return strings.t("tooltip.listening")
+    if (!current) return strings.t("tooltip.none")
+    return strings.t(currentFresh ? "tooltip.now" : "tooltip.last").arg(songText(current))
+  }
+
+  // "14:05" today, "Mon 14:05" this week, "12 Dec 14:05" before that:
+  // 24-hour, like the bar's clock.
+  function playedAt(stamp) {
+    var m = String(stamp || "").match(/^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})$/)
+    if (!m) return ""
+    var when = new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5])
+    var locale = Qt.locale(Commons.I18n.formatLocale)
+    var now = new Date()
+    var days = Math.floor((new Date(now.getFullYear(), now.getMonth(), now.getDate()) -
+                           new Date(when.getFullYear(), when.getMonth(), when.getDate())) / 86400000)
+    var time = when.toLocaleTimeString(locale, "HH:mm")
+    if (days <= 0) return time
+    if (days < 7) return when.toLocaleDateString(locale, "ddd") + " " + time
+    return when.toLocaleDateString(locale, "d MMM") + " " + time
+  }
+
+  function sinceText(epoch) {
+    if (!epoch) return ""
+    return new Date(epoch * 1000).toLocaleTimeString(Qt.locale(Commons.I18n.formatLocale), "HH:mm")
+  }
+
+  function identify() {
+    if (!identifyProc.running) identifyProc.running = true
+  }
+
+  function toggleNotifications() {
+    if (toggleProc.running) return
+    root.toggling = true
+    toggleProc.running = true
+  }
+
+  onOpenedChanged: if (!opened) showHistory = false
+
+  visible: playerRunning || opened
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
 
   Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
-  WidgetButton {
-    id: button
-    anchors.fill: parent
-    bar: root.bar
-    text: "󰝚"
-    dimmed: root.listening
-    tooltipText: (root.listening ? strings.t("tooltip.listening")
-                  : root.lastSong !== "" ? strings.t("tooltip.last").arg(root.lastSong)
-                  : strings.t("tooltip.idle"))
-                 + "\n" + (root.notificationsOn ? strings.t("tooltip.notifyOn") : strings.t("tooltip.notifyOff"))
-    onPressed: function(mouseButton) {
-      if (mouseButton === Qt.RightButton) {
-        historyProc.running = true
-      } else if (mouseButton === Qt.MiddleButton) {
-        if (!toggleProc.running) {
-          root.notificationsOn = !root.notificationsOn
-          toggleProc.running = true
-        }
-      } else if (!identifyProc.running) {
-        root.listening = true
-        identifyProc.running = true
-      }
+  FileView {
+    id: stateFile
+    path: root.statePath
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: {
+      try { root.status = JSON.parse(text() || "{}") || {} } catch (e) {}
     }
+    onLoadFailed: root.status = ({})
   }
 
-  Process {
-    id: statusProc
-    command: [root.whatson, "status"]
-    stdout: StdioCollector {
-      waitForEnd: true
-      onStreamFinished: {
-        let s
-        try { s = JSON.parse(text || "{}") } catch (e) { return }
-        root.playerRunning = s.player === true
-        root.listening = identifyProc.running || s["class"] === "listening"
-        root.lastSong = root.plain(s.last)
-        if (!toggleProc.running) root.notificationsOn = s.notify !== false
-      }
-    }
+  // The file is replaced rather than rewritten, which a watch can miss, and
+  // "now" turns into "last heard" with time alone. Reading it is cheap.
+  Timer {
+    interval: 5000
+    running: true
+    repeat: true
+    onTriggered: stateFile.reload()
   }
 
   Process {
     id: identifyProc
     command: [root.whatson, "identify"]
-    onRunningChanged: if (!running) root.refresh()
+    onRunningChanged: if (!running) stateFile.reload()
   }
 
   Process {
     id: toggleProc
     command: [root.whatson, "notifications", "toggle"]
-    onRunningChanged: if (!running) root.refresh()
+    onRunningChanged: if (!running) { root.toggling = false; stateFile.reload() }
   }
 
-  Process {
-    id: historyProc
-    command: [root.whatson, "history"]
+  BarIconButton {
+    id: button
+    anchors.fill: parent
+    bar: root.bar
+    slotSize: Style.bar.statusSlot
+    text: "󰝚"
+    dimmed: root.listening
+    // The card is the detail view; the tooltip names the song while it's shut.
+    tooltipText: root.opened ? "" : root.hoverText
+    onPressed: function(buttonCode) {
+      if (buttonCode === Qt.RightButton) root.identify()
+      else if (buttonCode === Qt.MiddleButton) root.toggleNotifications()
+      else root.toggle()
+    }
   }
 
-  // Same cadence as a Waybar interval of 5; a click refreshes at once.
-  Timer {
-    interval: 5000
-    running: true
-    repeat: true
-    triggeredOnStart: true
-    onTriggered: root.refresh()
+  KeyboardPanel {
+    id: panel
+    anchorItem: button
+    owner: root
+    bar: root.bar
+    open: root.opened
+    focusTarget: panel.loadedContent
+    contentWidth: panel.fittedContentWidth(Style.space(340))
+    contentHeight: panel.fittedContentHeight(panel.loadedContentHeight, Style.space(620))
+
+    content: PanelKeyCatcher {
+      id: keyCatcher
+      implicitHeight: column.implicitHeight
+      anchors.fill: parent
+      onCloseRequested: root.close()
+      onTabRequested: function(direction) { root.switchPanel(direction) }
+      onTextKey: function(text) {
+        var key = String(text).toLowerCase()
+        if (key === "h") root.showHistory = !root.showHistory
+        else if (key === "i") root.identify()
+      }
+
+      Flickable {
+        id: flick
+        anchors.fill: parent
+        contentWidth: width
+        contentHeight: column.implicitHeight
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        flickableDirection: Flickable.VerticalFlick
+        interactive: contentHeight > height
+        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+        Column {
+          id: column
+          width: flick.width
+          spacing: Style.space(12)
+
+          PanelHero {
+            id: hero
+            width: parent.width
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+            title: root.current ? root.plain(root.current.title) : strings.t("hero.nothing")
+            meta: root.current ? root.plain(root.current.artist) : strings.t("hero.nothingMeta")
+            detail: root.listening ? "…"
+                  : root.currentFresh ? strings.t("hero.now")
+                  : root.current ? root.sinceText(root.current.since) : ""
+            iconOpacity: root.currentFresh ? 1.0 : 0.5
+            iconComponent: Component {
+              Text {
+                textFormat: Text.PlainText
+                text: "󰝚"
+                color: root.foreground
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.display
+              }
+            }
+            trailingControl: Component {
+              PanelActionButton {
+                iconText: "󰐊"
+                tooltipText: strings.t("identify")
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                enabled: !root.listening
+                onClicked: root.identify()
+              }
+            }
+          }
+
+          PanelSeparator { foreground: root.foreground }
+
+          Column {
+            width: parent.width
+            spacing: Style.space(8)
+
+            PanelSectionHeader {
+              text: strings.t(root.showHistory ? "history.header" : "recent.header")
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+            }
+
+            Text {
+              visible: root.played.length === 0
+              width: parent.width
+              text: strings.t("recent.empty")
+              textFormat: Text.PlainText
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+              wrapMode: Text.WordWrap
+            }
+
+            Repeater {
+              model: root.shownSongs
+
+              Item {
+                required property var modelData
+                width: parent.width
+                implicitHeight: Math.max(songColumn.implicitHeight, timeText.implicitHeight)
+
+                Column {
+                  id: songColumn
+                  anchors.left: parent.left
+                  anchors.right: timeText.left
+                  anchors.rightMargin: Style.space(10)
+                  spacing: Style.space(1)
+
+                  Text {
+                    width: parent.width
+                    text: root.plain(modelData.title)
+                    textFormat: Text.PlainText
+                    color: root.foreground
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.body
+                    elide: Text.ElideRight
+                  }
+                  Text {
+                    width: parent.width
+                    visible: text !== ""
+                    text: root.plain(modelData.artist)
+                    textFormat: Text.PlainText
+                    color: root.dim
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.bodySmall
+                    elide: Text.ElideRight
+                  }
+                }
+
+                Column {
+                  id: timeText
+                  anchors.right: parent.right
+                  anchors.top: parent.top
+                  spacing: Style.space(1)
+
+                  Text {
+                    anchors.right: parent.right
+                    text: root.playedAt(modelData.time)
+                    textFormat: Text.PlainText
+                    color: root.dim
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.bodySmall
+                  }
+                  Text {
+                    anchors.right: parent.right
+                    visible: (modelData.plays || 1) > 1
+                    text: strings.tn("plays", modelData.plays || 1).arg(Commons.I18n.formatNumber(modelData.plays || 1))
+                    textFormat: Text.PlainText
+                    color: root.dim
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                  }
+                }
+              }
+            }
+          }
+
+          Button {
+            visible: root.played.length > root.recentCount
+            width: parent.width
+            text: strings.t(root.showHistory ? "history.hide" : "history.show")
+            fontSize: Style.font.bodySmall
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+            bordered: true
+            onClicked: root.showHistory = !root.showHistory
+          }
+
+          Text {
+            width: parent.width
+            text: (root.watching ? strings.t("footer.watching") : strings.t("footer.notWatching"))
+                + (root.notificationsOn ? "" : " · " + strings.t("footer.notifyOff"))
+            textFormat: Text.PlainText
+            color: root.dim
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            wrapMode: Text.WordWrap
+          }
+        }
+      }
+    }
   }
 }

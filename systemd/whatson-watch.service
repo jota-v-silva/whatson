@@ -1,0 +1,14 @@
+[Unit]
+Description=whatson: identify songs playing in cliamp
+Documentation=file://%h/repos/whatson/README.md
+PartOf=graphical-session.target
+After=graphical-session.target pipewire-pulse.service
+
+[Service]
+# Idles (a pgrep every 5 s) until cliamp plays; samples every ~30 s while it does.
+ExecStart=%h/.local/bin/whatson watch
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=graphical-session.target

@@ -2,10 +2,17 @@
   "schemaVersion": 1,
   "id": "jota-silva.whatson",
   "name": "whatson",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "author": "jota-silva",
-  "description": "Identify the song playing on internet radio (cliamp) with songrec",
+  "description": "The song playing on internet radio in cliamp, identified with songrec, and the ones before it",
   "kinds": ["bar-widget"],
   "entryPoints": { "barWidget": "BarWidget.qml" },
-  "barWidget": { "displayName": "whatson", "description": "Identify the song playing in cliamp", "category": "Media", "allowMultiple": false, "defaultSection": "right" }
+  "barWidget": {
+    "displayName": "whatson",
+    "description": "What's playing in cliamp, and what played before",
+    "category": "Media",
+    "aliases": ["now playing", "song", "radio"],
+    "allowMultiple": false,
+    "defaultSection": "centerEnd"
+  }
 }

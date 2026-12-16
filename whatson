@@ -1,38 +1,54 @@
 #!/bin/bash
-# whatson — identify the song playing on the speakers (e.g. internet radio in
-# cliamp) with songrec, and show it in a notification and the Omarchy bar.
+# whatson — identify the song playing on internet radio in cliamp (whose stream
+# sends no titles) with songrec, and show it in the Omarchy bar.
 #
-#   whatson identify   record ~12 s of speaker output and recognise it
-#   whatson status     JSON for the bar widget (text, tooltip, class, player)
-#   whatson history    notification with the last 10 songs
+#   whatson watch      keep identifying while cliamp plays (run by
+#                      whatson-watch.service); a new song is recorded once,
+#                      talk, jingles and ads (no match) are ignored
+#   whatson identify   identify what's playing right now, once
+#   whatson status     the state the bar widget reads, as JSON
+#   whatson history [N]
+#                      the last N different songs (default 20), newest first
 #   whatson notifications [on|off|toggle]
-#                      turn identify's popups on or off (no argument: print state);
-#                      WHATSON_NOTIFY=0|1 overrides it for one run
+#                      turn song-change popups on or off (no argument: print
+#                      state); WHATSON_NOTIFY=0|1 overrides it for one run
 
 set -uo pipefail
 
 APP=whatson
 RECORD_SECONDS=${WHATSON_SECONDS:-12}
+# Pause between samples while watching. A sample takes RECORD_SECONDS plus a
+# second or two for Shazam, so the default checks about every 30 s.
+INTERVAL=${WHATSON_INTERVAL:-18}
+# A song not heard again for this long is shown as "last heard", not "now".
+FRESH_SECONDS=${WHATSON_FRESH_SECONDS:-300}
+
 RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$UID}/whatson
-LAST_FILE=$RUNTIME_DIR/last
+CURRENT_FILE=$RUNTIME_DIR/current   # epoch, artist, title (tab-separated)
+STATE_FILE=$RUNTIME_DIR/state.json  # what the bar widget reads
 BUSY_FILE=$RUNTIME_DIR/busy
-LOCK_FILE=$RUNTIME_DIR/lock
+LOCK_FILE=$RUNTIME_DIR/lock         # one recording at a time
+WATCH_LOCK=$RUNTIME_DIR/watch.lock  # one watcher at a time
+WATCH_PID=$RUNTIME_DIR/watch.pid
 DATA_DIR=${XDG_DATA_HOME:-$HOME/.local/share}/whatson
-HISTORY_FILE=$DATA_DIR/history.log
+# One line per different song, oldest first:
+#   last played (YYYY-MM-DD HH:MM) <TAB> artist <TAB> title <TAB> times heard
+HISTORY_FILE=$DATA_DIR/history.tsv
+OLD_HISTORY_FILE=$DATA_DIR/history.log
 CONFIG_DIR=${XDG_CONFIG_HOME:-$HOME/.config}/whatson
 MUTE_FILE=$CONFIG_DIR/notifications-off
 ICON=audio-x-generic
+
+# ---------------------------------------------------------------- notifications
 
 # Notification bodies may be read as markup; song titles come from the network.
 escape() { sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
 
 notify() {
-  local summary=$1 body=${2:-}
-  notify-send -a "$APP" -i "$ICON" "$summary" "$(printf '%s' "$body" | escape)"
+  command -v notify-send >/dev/null || return 0
+  notify-send -a "$APP" -i "$ICON" "$1" "$(printf '%s' "${2:-}" | escape)"
 }
 
-# Identify's popups (listening, result, errors) respect the on/off setting;
-# history is asked for explicitly, so it always notifies.
 notifications_on() {
   case ${WHATSON_NOTIFY:-} in
     0 | off | false | no) return 1 ;;
@@ -41,98 +57,244 @@ notifications_on() {
   [[ ! -e $MUTE_FILE ]]
 }
 
+# Popups the user didn't ask for respect the on/off setting.
 auto_notify() {
   notifications_on || return 0
   notify "$@"
 }
 
-fail() {
-  auto_notify "$1" "$2"
-  echo "whatson: $1: $2" >&2
-  exit 1
-}
+log() { echo "whatson: $*" >&2; }
 
 need() {
   local missing=()
   for cmd in "$@"; do command -v "$cmd" >/dev/null || missing+=("$cmd"); done
   if ((${#missing[@]})); then
+    log "missing ${missing[*]}"
     auto_notify "whatson" "Missing: ${missing[*]}"
-    echo "whatson: missing ${missing[*]}" >&2
     exit 1
   fi
 }
 
-cmd_identify() {
-  need parec songrec jq flock timeout
-  mkdir -p "$RUNTIME_DIR" "$DATA_DIR"
+# ---------------------------------------------------------------- the player
 
-  # Busy-lock: a second click while one is running is ignored.
-  exec 9>"$LOCK_FILE"
-  flock -n 9 || exit 0
+# cliamp's own output stream: "<index> <corked>", or nothing if it has none.
+cliamp_stream() {
+  pactl -f json list sink-inputs 2>/dev/null | jq -r '
+    [.[] | select((.properties["application.name"] // "") | test("cliamp"; "i"))][0]
+    | select(. != null) | "\(.index) \(.corked)"' 2>/dev/null
+}
 
-  # Global, not local: the EXIT trap runs after this function returns.
-  TMP_WAV=$(mktemp --tmpdir="$RUNTIME_DIR" rec.XXXXXX.wav)
-  trap 'rm -f "${TMP_WAV:-}" "$BUSY_FILE"' EXIT
-  echo $$ >"$BUSY_FILE"
+player_running() { pgrep -x cliamp >/dev/null; }
 
-  auto_notify "Listening…" "Recording ${RECORD_SECONDS} s of what's playing"
+# ---------------------------------------------------------------- recognition
 
-  timeout "$RECORD_SECONDS" parec -d @DEFAULT_MONITOR@ --file-format=wav "$TMP_WAV" 2>/dev/null
-  if [[ ! -s $TMP_WAV ]]; then
-    fail "whatson" "Couldn't record the speaker output"
-  fi
+# Record one sample and ask Shazam. Prints "artist<TAB>title" on a match.
+# Records only cliamp's stream when it has one, so other sounds can't spoil
+# the match; otherwise everything on the default output.
+recognise() {
+  local wav=$1 stream source=(-d @DEFAULT_MONITOR@)
+  stream=$(cliamp_stream)
+  [[ -n $stream ]] && source=(--monitor-stream="${stream%% *}")
+
+  timeout "$RECORD_SECONDS" parec "${source[@]}" --file-format=wav "$wav" 2>/dev/null
+  [[ -s $wav ]] || return 2
 
   local json artist title
-  json=$(songrec audio-file-to-recognized-song "$TMP_WAV" 2>/dev/null)
-  artist=$(jq -r '.track.subtitle // empty' <<<"$json" 2>/dev/null | head -c 200 | tr -d '\n')
-  title=$(jq -r '.track.title // empty' <<<"$json" 2>/dev/null | head -c 200 | tr -d '\n')
+  json=$(songrec audio-file-to-recognized-song "$wav" 2>/dev/null)
+  artist=$(jq -r '.track.subtitle // empty' <<<"$json" 2>/dev/null | head -c 200 | tr -d '\t\n')
+  title=$(jq -r '.track.title // empty' <<<"$json" 2>/dev/null | head -c 200 | tr -d '\t\n')
+  [[ -n $title ]] || return 1
+  printf '%s\t%s\n' "$artist" "$title"
+}
 
-  if [[ -z $title ]]; then
-    fail "No match" "Couldn't identify this one — try again during the music"
+# Same song whatever the edition: case, "(Remastered 2011)", "- Radio Edit",
+# "feat." and punctuation don't make a different entry.
+song_key() {
+  printf '%s|%s' "$1" "$2" | tr '[:upper:]' '[:lower:]' | sed -E \
+    -e 's/[[(][^])]*[])]//g' \
+    -e 's/ - (radio|single|album|extended|original|remaster(ed)?|live|edit|version|mix)[^|]*//g' \
+    -e 's/ (feat\.?|ft\.?|featuring) [^|]*//g' \
+    -e 's/[^[:alnum:]|]+//g'
+}
+
+# ---------------------------------------------------------------- history
+
+migrate_history() {
+  [[ -s $OLD_HISTORY_FILE && ! -e $HISTORY_FILE ]] || return 0
+  # Old format: "time<TAB>Artist — Title", one line per identification.
+  local time song artist title
+  while IFS=$'\t' read -r time song; do
+    [[ -n $song ]] || continue
+    if [[ $song == *" — "* ]]; then artist=${song%% — *}; title=${song#* — }; else artist=""; title=$song; fi
+    add_to_history "$artist" "$title" "$time"
+  done <"$OLD_HISTORY_FILE"
+  mv "$OLD_HISTORY_FILE" "$OLD_HISTORY_FILE.migrated"
+}
+
+# Move the song to the end with a new time and one more play, or add it.
+add_to_history() {
+  local artist=$1 title=$2 when=${3:-$(date '+%Y-%m-%d %H:%M')}
+  local key plays=0 tmp line a t p
+  key=$(song_key "$artist" "$title")
+  mkdir -p "$DATA_DIR"
+  tmp=$(mktemp --tmpdir="$DATA_DIR" history.XXXXXX)
+  if [[ -f $HISTORY_FILE ]]; then
+    while IFS= read -r line; do
+      IFS=$'\t' read -r _ a t p <<<"$line"
+      if [[ $(song_key "$a" "$t") == "$key" ]]; then
+        plays=${p:-1}
+      else
+        printf '%s\n' "$line"
+      fi
+    done <"$HISTORY_FILE" >"$tmp"
   fi
+  printf '%s\t%s\t%s\t%s\n' "$when" "$artist" "$title" "$((plays + 1))" >>"$tmp"
+  mv "$tmp" "$HISTORY_FILE"
+}
 
-  local song="${artist:+$artist — }$title"
-  printf '%s\n' "$song" >"$LAST_FILE"
-  printf '%s\t%s\n' "$(date '+%Y-%m-%d %H:%M')" "$song" >>"$HISTORY_FILE"
+# ---------------------------------------------------------------- state
+
+write_state() {
+  mkdir -p "$RUNTIME_DIR"
+  local tmp
+  tmp=$(mktemp --tmpdir="$RUNTIME_DIR" state.XXXXXX)
+  cmd_status >"$tmp" && mv "$tmp" "$STATE_FILE"
+}
+
+# A match: remember it as current; a different song also goes in the history.
+# Returns 0 if it was a new song.
+heard() {
+  local artist=$1 title=$2 now cur_artist="" cur_title=""
+  now=$(date +%s)
+  mkdir -p "$RUNTIME_DIR"
+  [[ -f $CURRENT_FILE ]] && IFS=$'\t' read -r _ cur_artist cur_title <"$CURRENT_FILE"
+  printf '%s\t%s\t%s\n' "$now" "$artist" "$title" >"$CURRENT_FILE"
+  if [[ $(song_key "$artist" "$title") == "$(song_key "$cur_artist" "$cur_title")" ]]; then
+    return 1
+  fi
+  add_to_history "$artist" "$title"
+  return 0
+}
+
+# ---------------------------------------------------------------- commands
+
+cmd_identify() {
+  need parec songrec jq flock timeout pactl
+  mkdir -p "$RUNTIME_DIR" "$DATA_DIR"
+  migrate_history
+
+  # Busy-lock: a second click while a manual identify runs is ignored. The
+  # watcher's own sample holds the lock too, for a few seconds: wait for it.
+  if [[ -f $BUSY_FILE ]] && kill -0 "$(cat "$BUSY_FILE" 2>/dev/null)" 2>/dev/null; then
+    log "already listening"
+    exit 0
+  fi
+  # Claim it before waiting, so a click while we wait is the one ignored.
+  # TMP_WAV is global, not local: the EXIT trap runs after this returns.
+  echo $$ >"$BUSY_FILE"
+  TMP_WAV=""
+  trap 'rm -f "${TMP_WAV:-}"; [[ $(cat "$BUSY_FILE" 2>/dev/null) == $$ ]] && rm -f "$BUSY_FILE"; write_state' EXIT
+  write_state
+  exec 9>"$LOCK_FILE"
+  flock -w $((RECORD_SECONDS + 15)) 9 || { log "timed out waiting to record"; exit 1; }
+  TMP_WAV=$(mktemp --tmpdir="$RUNTIME_DIR" rec.XXXXXX.wav)
+  auto_notify "Listening…" "Recording ${RECORD_SECONDS} s of what's playing"
+
+  local match status artist title
+  match=$(recognise "$TMP_WAV"); status=$?
+  if ((status == 2)); then
+    log "couldn't record the speaker output"
+    auto_notify "whatson" "Couldn't record the speaker output"
+    exit 1
+  elif ((status != 0)); then
+    log "no match"
+    auto_notify "No match" "Couldn't identify this one — try again during the music"
+    exit 1
+  fi
+  IFS=$'\t' read -r artist title <<<"$match"
+  heard "$artist" "$title" || true
   auto_notify "$title" "$artist"
-  echo "$song"
+  echo "${artist:+$artist — }$title"
+}
+
+cmd_watch() {
+  need parec songrec jq flock timeout pactl pgrep
+  mkdir -p "$RUNTIME_DIR" "$DATA_DIR"
+  migrate_history
+
+  exec 8>"$WATCH_LOCK"
+  flock -n 8 || { log "already watching"; exit 0; }
+  echo $$ >"$WATCH_PID"
+  trap 'rm -f "$WATCH_PID" "${TMP_WAV:-}"; write_state' EXIT
+  trap 'exit 0' TERM INT
+
+  local last_player="" stream match artist title
+  while :; do
+    stream=$(cliamp_stream)
+    # Nothing to identify while cliamp is closed, stopped or paused.
+    if ! player_running || [[ -z $stream || ${stream#* } == true ]]; then
+      [[ $last_player == idle ]] || { last_player=idle; write_state; }
+      sleep 5
+      continue
+    fi
+    [[ $last_player == playing ]] || { last_player=playing; write_state; }
+
+    # A manual identify in progress has the recording lock; skip this round.
+    exec 9>"$LOCK_FILE"
+    if flock -n 9; then
+      TMP_WAV=$(mktemp --tmpdir="$RUNTIME_DIR" rec.XXXXXX.wav)
+      if match=$(recognise "$TMP_WAV"); then
+        IFS=$'\t' read -r artist title <<<"$match"
+        if heard "$artist" "$title"; then
+          log "now playing: ${artist:+$artist — }$title"
+          auto_notify "$title" "$artist"
+        fi
+        write_state
+      fi
+      # No match: talk, a jingle, an ad, or a gap. Keep the current song.
+      rm -f "$TMP_WAV"
+      flock -u 9
+    fi
+    exec 9>&-
+    sleep "$INTERVAL"
+  done
 }
 
 cmd_status() {
-  local class=idle player=false notify=true last="" tooltip
-  pgrep -x cliamp >/dev/null && player=true
-  if [[ -f $BUSY_FILE ]] && kill -0 "$(cat "$BUSY_FILE" 2>/dev/null)" 2>/dev/null; then
-    class=listening
-  fi
-  [[ -f $LAST_FILE ]] && last=$(head -n1 "$LAST_FILE")
+  local listening=false watching=false player=false notify=true
+  local cur_time=0 cur_artist="" cur_title="" fresh=false now
+  now=$(date +%s)
+  player_running && player=true
+  [[ -f $BUSY_FILE ]] && kill -0 "$(cat "$BUSY_FILE" 2>/dev/null)" 2>/dev/null && listening=true
+  [[ -f $WATCH_PID ]] && kill -0 "$(cat "$WATCH_PID" 2>/dev/null)" 2>/dev/null && watching=true
   notifications_on || notify=false
-
-  if [[ $class == listening ]]; then
-    tooltip="Listening…"
-  elif [[ -n $last ]]; then
-    tooltip="Last: $last
-Left click: identify · Right click: history"
-  else
-    tooltip="Left click: identify what's playing · Right click: history"
+  if [[ -f $CURRENT_FILE ]]; then
+    IFS=$'\t' read -r cur_time cur_artist cur_title <"$CURRENT_FILE"
+    ((now - ${cur_time:-0} <= FRESH_SECONDS)) && fresh=true
   fi
-  [[ $notify == false ]] && tooltip+="
-Notifications off"
 
-  jq -cn --arg text "󰝚" --arg tooltip "$tooltip" --arg class "$class" \
-    --arg last "$last" --argjson player "$player" --argjson notify "$notify" \
-    '{text: $text, tooltip: $tooltip, class: $class, alt: $class, last: $last, player: $player, notify: $notify}'
+  local recent='[]'
+  [[ -s $HISTORY_FILE ]] && recent=$(tail -n 20 "$HISTORY_FILE" | tac | jq -R -s -c '
+    split("\n") | map(select(length > 0) | split("\t")
+      | {time: .[0], artist: (.[1] // ""), title: (.[2] // ""), plays: ((.[3] // "1") | tonumber? // 1)})')
+
+  jq -cn --argjson player "$player" --argjson listening "$listening" \
+    --argjson watching "$watching" --argjson notify "$notify" \
+    --arg artist "$cur_artist" --arg title "$cur_title" \
+    --argjson since "${cur_time:-0}" --argjson fresh "$fresh" --argjson recent "$recent" '
+    {player: $player, listening: $listening, watching: $watching, notify: $notify,
+     current: (if $title == "" then null else {artist: $artist, title: $title, since: $since, fresh: $fresh} end),
+     recent: $recent}'
 }
 
 cmd_history() {
-  need notify-send
-  if [[ ! -s $HISTORY_FILE ]]; then
-    notify "whatson history" "Nothing identified yet"
-    return
-  fi
-  local recent
-  recent=$(tail -n 10 "$HISTORY_FILE" | tac | sed 's/\t/  /')
-  [[ -t 1 ]] && printf '%s\n' "$recent"
-  notify "whatson — last 10" "$recent"
+  local n=${1:-20}
+  [[ $n =~ ^[0-9]+$ ]] || { echo "usage: whatson history [N]" >&2; exit 2; }
+  migrate_history
+  [[ -s $HISTORY_FILE ]] || { echo "Nothing identified yet"; return; }
+  tail -n "$n" "$HISTORY_FILE" | tac | awk -F'\t' '{
+    song = ($2 == "" ? $3 : $2 " — " $3)
+    printf "%s  %s%s\n", $1, song, ($4 > 1 ? "  (×" $4 ")" : "") }'
 }
 
 cmd_notifications() {
@@ -143,16 +305,18 @@ cmd_notifications() {
     "") ;;
     *) echo "usage: whatson notifications [on|off|toggle]" >&2; exit 2 ;;
   esac
+  [[ -n ${1:-} ]] && write_state
   if [[ -e $MUTE_FILE ]]; then echo "notifications: off"; else echo "notifications: on"; fi
 }
 
 case ${1:-} in
+  watch) cmd_watch ;;
   identify) cmd_identify ;;
   status) cmd_status ;;
-  history) cmd_history ;;
+  history) cmd_history "${2:-}" ;;
   notifications) cmd_notifications "${2:-}" ;;
   *)
-    echo "usage: whatson identify|status|history|notifications [on|off|toggle]" >&2
+    echo "usage: whatson watch|identify|status|history [N]|notifications [on|off|toggle]" >&2
     exit 2
     ;;
 esac

@@ -1,7 +1,19 @@
 {
-  "tooltip.idle": "Clique esquerdo: identificar o que está a tocar · Clique direito: histórico",
-  "tooltip.last": "Última: %1\nClique esquerdo: identificar · Clique direito: histórico",
+  "tooltip.now": "A tocar: %1",
+  "tooltip.last": "Última ouvida: %1",
+  "tooltip.none": "Ainda nenhuma música identificada",
   "tooltip.listening": "A ouvir…",
-  "tooltip.notifyOn": "Clique do meio: desligar notificações",
-  "tooltip.notifyOff": "Notificações desligadas · Clique do meio: ligar"
+  "hero.nothing": "Nada ainda",
+  "hero.nothingMeta": "À espera de música",
+  "hero.now": "Agora",
+  "recent.header": "Tocadas recentemente",
+  "history.header": "Histórico",
+  "recent.empty": "As músicas aparecem aqui à medida que são identificadas",
+  "history.show": "Ver histórico",
+  "history.hide": "Ver menos",
+  "identify": "Identificar agora",
+  "footer.watching": "A identificar automaticamente · conversa e anúncios são ignorados",
+  "footer.notWatching": "Identificação automática parada: inicie whatson-watch.service",
+  "footer.notifyOff": "Notificações desligadas",
+  "plays": { "one": "%1 vez", "other": "%1 vezes" }
 }

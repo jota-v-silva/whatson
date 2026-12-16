@@ -1,9 +1,16 @@
 #!/bin/bash
-# Remove whatson's command, bar widget and keybind. Leaves the packages and
-# the history (~/.local/share/whatson) in place.
+# Remove whatson's command, watcher service, bar widget and keybind. Leaves
+# the packages and the history (~/.local/share/whatson) in place.
 set -euo pipefail
 plugin_id=jota-silva.whatson
 shell_json=$HOME/.config/omarchy/shell.json
+unit=$HOME/.config/systemd/user/whatson-watch.service
+
+if [[ -f $unit ]]; then
+  systemctl --user disable --now whatson-watch.service || true
+  rm -f "$unit"
+  systemctl --user daemon-reload
+fi
 
 if jq -e --arg id "$plugin_id" '[.. | objects | select(.id? == $id)] | length > 0' "$shell_json" >/dev/null; then
   cp "$shell_json" "$shell_json.bak.$(date +%s)"

@@ -1,7 +1,19 @@
 {
-  "tooltip.idle": "Left click: identify what's playing · Right click: history",
-  "tooltip.last": "Last: %1\nLeft click: identify · Right click: history",
+  "tooltip.now": "Now playing: %1",
+  "tooltip.last": "Last heard: %1",
+  "tooltip.none": "No song identified yet",
   "tooltip.listening": "Listening…",
-  "tooltip.notifyOn": "Middle click: turn notifications off",
-  "tooltip.notifyOff": "Notifications off · Middle click: turn on"
+  "hero.nothing": "Nothing yet",
+  "hero.nothingMeta": "Waiting for music",
+  "hero.now": "Now",
+  "recent.header": "Recently played",
+  "history.header": "History",
+  "recent.empty": "Songs show up here as they're identified",
+  "history.show": "Show history",
+  "history.hide": "Show less",
+  "identify": "Identify now",
+  "footer.watching": "Identifying automatically · talk and ads are skipped",
+  "footer.notWatching": "Not identifying automatically: start whatson-watch.service",
+  "footer.notifyOff": "Notifications off",
+  "plays": { "one": "%1 play", "other": "%1 plays" }
 }
