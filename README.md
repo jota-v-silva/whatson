@@ -1,8 +1,10 @@
 # whatson
 
 Identify the song playing on internet radio in
-[cliamp](https://github.com/bjarneo/cliamp) (e.g. a station whose stream
-sends no titles) and show it in the Omarchy bar.
+[cliamp](https://github.com/bjarneo/cliamp), for stations whose stream sends
+no song titles, and show it in the [Omarchy](https://omarchy.org) bar.
+
+![The whatson card open below its bar icon: the current song with an equalizer, copy and identify buttons, the last three songs played, a Show history button and a Notifications switch](docs/widget.png)
 
 While cliamp plays, a small background service records ~12 s of cliamp's
 own audio about every 30 s and asks Shazam via
@@ -65,7 +67,7 @@ and `WHATSON_NOTIFY=0` or `WHATSON_NOTIFY=1` overrides it for one run.
 ## Setup
 
 ```bash
-git clone <this repo> ~/repos/whatson   # or wherever
+git clone https://github.com/jota-v-silva/whatson.git ~/repos/whatson   # or wherever
 ~/repos/whatson/install.sh
 ```
 
