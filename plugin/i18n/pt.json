@@ -19,5 +19,8 @@
   "notifications.label": "Notificações",
   "notifications.description": "Avisar quando a música muda",
   "copy": "Copiar artista e título",
-  "copied": "Copiado"
+  "copied": "Copiado",
+  "detection.label": "Deteção automática",
+  "detection.description": "Ouvir a cada 30 s enquanto o cliamp toca",
+  "detection.paused": "Em pausa · ▶ ainda identifica"
 }

@@ -35,11 +35,14 @@ Panel {
   // The switch flips at once; this holds the new value until the state file
   // has caught up with it.
   property var notifyOverride: null
+  property var detectOverride: null
 
   readonly property bool playerRunning: status.player === true
   readonly property bool listening: status.listening === true || identifyProc.running
   readonly property bool watching: status.watching === true
   readonly property bool notificationsOn: notifyOverride !== null ? notifyOverride : status.notify !== false
+  // Automatic detection, paused for a call or a film; identify still works.
+  readonly property bool detectionOn: detectOverride !== null ? detectOverride : status.detecting !== false
   readonly property var current: status.current || null
   readonly property bool currentFresh: current !== null && current.fresh === true
   // cliamp's MPRIS player, so a pause stops the equalizer the moment it
@@ -54,7 +57,7 @@ Panel {
   readonly property bool cliampPlaying: cliampPlayer ? cliampPlayer.isPlaying === true : status.playing === true
   // cliamp is playing (not paused or stopped) and the last samples were a
   // song, not talk or ads: the equalizer moves.
-  readonly property bool songPlaying: cliampPlaying && status.music === true
+  readonly property bool songPlaying: cliampPlaying && detectionOn && status.music === true
 
   // A few bars bouncing out of step while a song plays, settling into short
   // still bars when it doesn't. It only moves while the card is open, and not
@@ -171,6 +174,12 @@ Panel {
     if (!identifyProc.running) identifyProc.running = true
   }
 
+  function toggleDetection() {
+    if (detectToggleProc.running) return
+    root.detectOverride = !root.detectionOn
+    detectToggleProc.running = true
+  }
+
   function toggleNotifications() {
     if (toggleProc.running) return
     root.notifyOverride = !root.notificationsOn
@@ -194,6 +203,7 @@ Panel {
     onLoaded: {
       try { root.status = JSON.parse(text() || "{}") || {} } catch (e) {}
       if (!toggleProc.running) root.notifyOverride = null
+      if (!detectToggleProc.running) root.detectOverride = null
     }
     onLoadFailed: root.status = ({})
   }
@@ -216,6 +226,12 @@ Panel {
   Process {
     id: identifyProc
     command: [root.whatson, "identify"]
+    onRunningChanged: if (!running) stateFile.reload()
+  }
+
+  Process {
+    id: detectToggleProc
+    command: [root.whatson, "detection", "toggle"]
     onRunningChanged: if (!running) stateFile.reload()
   }
 
@@ -483,6 +499,16 @@ Panel {
             }
 
           PanelSeparator { foreground: root.foreground }
+
+            Toggle {
+              width: parent.width
+              label: strings.t("detection.label")
+              description: strings.t(root.detectionOn ? "detection.description" : "detection.paused")
+              checked: root.detectionOn
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              onClicked: root.toggleDetection()
+            }
 
             Toggle {
               width: parent.width

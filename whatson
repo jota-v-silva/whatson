@@ -9,6 +9,9 @@
 #   whatson status     the state the bar widget reads, as JSON
 #   whatson history [N]
 #                      the last N different songs (default 20), newest first
+#   whatson detection [on|off|toggle]
+#                      pause or resume automatic detection (no argument:
+#                      print state); identify still works while paused
 #   whatson notifications [on|off|toggle]
 #                      turn song-change popups on or off (no argument: print
 #                      state); WHATSON_NOTIFY=0|1 overrides it for one run
@@ -41,6 +44,7 @@ HISTORY_FILE=$DATA_DIR/history.tsv
 OLD_HISTORY_FILE=$DATA_DIR/history.log
 CONFIG_DIR=${XDG_CONFIG_HOME:-$HOME/.config}/whatson
 MUTE_FILE=$CONFIG_DIR/notifications-off
+PAUSE_FILE=$CONFIG_DIR/detection-off
 ICON=audio-x-generic
 
 # ---------------------------------------------------------------- notifications
@@ -90,6 +94,10 @@ cliamp_stream() {
 
 player_running() { pgrep -x cliamp >/dev/null; }
 
+# Automatic detection can be paused (a call, a film): the watcher then
+# records nothing and asks Shazam nothing until it's turned back on.
+detection_on() { [[ ! -e $PAUSE_FILE ]]; }
+
 # cliamp's MPRIS PlaybackStatus: Playing, Paused or Stopped ("" if unknown).
 # Its audio stream stays open while paused, so the stream can't tell us.
 cliamp_mpris_status() {
@@ -123,6 +131,8 @@ recognise() {
 
   timeout "$RECORD_SECONDS" parec "${source[@]}" --file-format=wav "$wav" 2>/dev/null
   [[ -s $wav ]] || return 2
+  # Paused while the watcher was recording: don't send it anywhere.
+  if [[ -n ${WATCHING:-} ]] && ! detection_on; then rm -f "$wav"; return 3; fi
 
   local json artist title
   json=$(songrec audio-file-to-recognized-song "$wav" 2>/dev/null)
@@ -250,7 +260,7 @@ wait_for_next_sample() {
   while ((waited < INTERVAL)); do
     sleep 2
     waited=$((waited + 2))
-    if ! cliamp_playing; then
+    if ! detection_on || ! cliamp_playing; then
       write_state
       return
     fi
@@ -268,10 +278,12 @@ cmd_watch() {
   trap 'rm -f "$WATCH_PID" "${TMP_WAV:-}"; write_state' EXIT
   trap 'exit 0' TERM INT
 
-  local last_player="" match artist title
+  WATCHING=1
+  local last_player="" match artist title status
   while :; do
-    # Nothing to identify while cliamp is closed, stopped or paused.
-    if ! cliamp_playing; then
+    # Nothing to identify while detection is paused, or cliamp is closed,
+    # stopped or paused.
+    if ! detection_on || ! cliamp_playing; then
       [[ $last_player == idle ]] || { last_player=idle; write_state; }
       sleep 3
       continue
@@ -282,12 +294,15 @@ cmd_watch() {
     exec 9>"$LOCK_FILE"
     if flock -n 9; then
       TMP_WAV=$(mktemp --tmpdir="$RUNTIME_DIR" rec.XXXXXX.wav)
-      if match=$(recognise "$TMP_WAV"); then
+      match=$(recognise "$TMP_WAV"); status=$?
+      if ((status == 0)); then
         IFS=$'\t' read -r artist title <<<"$match"
         if heard "$artist" "$title"; then
           log "now playing: ${artist:+$artist — }$title"
           auto_notify "$title" "$artist"
         fi
+      elif ((status == 3)); then
+        log "detection paused; sample dropped"
       else
         # No match: talk, a jingle, an ad, or a gap. Keep the current song,
         # but count it: a few in a row means no song is playing.
@@ -303,7 +318,7 @@ cmd_watch() {
 }
 
 cmd_status() {
-  local listening=false watching=false player=false notify=true
+  local listening=false watching=false player=false notify=true detecting=true
   local cur_time=0 cur_artist="" cur_title="" fresh=false now
   local playing=false song_playing=false music=false misses=0
   now=$(date +%s)
@@ -314,6 +329,7 @@ cmd_status() {
   [[ -f $BUSY_FILE ]] && kill -0 "$(cat "$BUSY_FILE" 2>/dev/null)" 2>/dev/null && listening=true
   [[ -f $WATCH_PID ]] && kill -0 "$(cat "$WATCH_PID" 2>/dev/null)" 2>/dev/null && watching=true
   notifications_on || notify=false
+  detection_on || detecting=false
   if [[ -f $CURRENT_FILE ]]; then
     IFS=$'\t' read -r cur_time cur_artist cur_title <"$CURRENT_FILE"
     ((now - ${cur_time:-0} <= FRESH_SECONDS)) && fresh=true
@@ -321,7 +337,8 @@ cmd_status() {
   # music: the last samples were a song (not talk or ads), whether or not
   # cliamp is paused right now. songPlaying: that, and cliamp is playing.
   [[ $fresh == true ]] && ((misses < MISSES_FOR_NO_SONG)) && music=true
-  [[ $playing == true && $music == true ]] && song_playing=true
+  # Without detection there's no telling whether a song is still playing.
+  [[ $playing == true && $music == true && $detecting == true ]] && song_playing=true
 
   local recent='[]'
   [[ -s $HISTORY_FILE ]] && recent=$(tail -n 20 "$HISTORY_FILE" | tac | jq -R -s -c '
@@ -330,10 +347,10 @@ cmd_status() {
 
   jq -cn --argjson player "$player" --argjson playing "$playing" \
     --argjson songPlaying "$song_playing" --argjson music "$music" --argjson listening "$listening" \
-    --argjson watching "$watching" --argjson notify "$notify" \
+    --argjson watching "$watching" --argjson notify "$notify" --argjson detecting "$detecting" \
     --arg artist "$cur_artist" --arg title "$cur_title" \
     --argjson since "${cur_time:-0}" --argjson fresh "$fresh" --argjson recent "$recent" '
-    {player: $player, playing: $playing, music: $music, songPlaying: $songPlaying, listening: $listening, watching: $watching, notify: $notify,
+    {player: $player, playing: $playing, music: $music, songPlaying: $songPlaying, listening: $listening, watching: $watching, detecting: $detecting, notify: $notify,
      current: (if $title == "" then null else {artist: $artist, title: $title, since: $since, fresh: $fresh} end),
      recent: $recent}'
 }
@@ -346,6 +363,18 @@ cmd_history() {
   tail -n "$n" "$HISTORY_FILE" | tac | awk -F'\t' '{
     song = ($2 == "" ? $3 : $2 " — " $3)
     printf "%s  %s%s\n", $1, song, ($4 > 1 ? "  (×" $4 ")" : "") }'
+}
+
+cmd_detection() {
+  case ${1:-} in
+    on) rm -f "$PAUSE_FILE" ;;
+    off) mkdir -p "$CONFIG_DIR" && : >"$PAUSE_FILE" ;;
+    toggle) if [[ -e $PAUSE_FILE ]]; then rm -f "$PAUSE_FILE"; else mkdir -p "$CONFIG_DIR" && : >"$PAUSE_FILE"; fi ;;
+    "") ;;
+    *) echo "usage: whatson detection [on|off|toggle]" >&2; exit 2 ;;
+  esac
+  [[ -n ${1:-} ]] && write_state
+  if [[ -e $PAUSE_FILE ]]; then echo "detection: off"; else echo "detection: on"; fi
 }
 
 cmd_notifications() {
@@ -365,9 +394,10 @@ case ${1:-} in
   identify) cmd_identify ;;
   status) cmd_status ;;
   history) cmd_history "${2:-}" ;;
+  detection) cmd_detection "${2:-}" ;;
   notifications) cmd_notifications "${2:-}" ;;
   *)
-    echo "usage: whatson watch|identify|status|history [N]|notifications [on|off|toggle]" >&2
+    echo "usage: whatson watch|identify|status|history [N]|detection [on|off|toggle]|notifications [on|off|toggle]" >&2
     exit 2
     ;;
 esac

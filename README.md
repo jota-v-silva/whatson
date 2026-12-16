@@ -27,10 +27,15 @@ the world clock:
   "Artist - Title" on the clipboard, ready to paste into Spotify's search
 - **middle click**, or the Notifications switch in the card: turn
   notifications on or off
+- **Automatic detection** switch in the card: pause identifying, for example
+  during a call or a film. The widget stays; nothing is recorded or sent to
+  Shazam until you turn it back on, and right click or ▶ still identifies on
+  demand. A sample being recorded when you switch it off is thrown away.
 
 The icon dims while a manual identify is listening. The small equalizer
 beside the song moves while a song is playing. It stops as soon as cliamp is
-paused or stopped (read from cliamp's MPRIS status), after two samples in a row without a match (about a minute of talk,
+paused or stopped (read from cliamp's MPRIS status), when automatic detection is
+paused, after two samples in a row without a match (about a minute of talk,
 jingles or ads), or when the song hasn't been heard for 5 minutes.
 
 ## Commands
@@ -40,6 +45,7 @@ whatson watch      # what the service runs: identify continuously while cliamp p
 whatson identify   # identify what's playing right now, once
 whatson status     # the widget's state as JSON
 whatson history [N]                     # last N different songs (default 20)
+whatson detection [on|off|toggle]       # pause or resume automatic detection
 whatson notifications [on|off|toggle]   # song-change popups; no argument prints the state
 ```
 
@@ -102,7 +108,7 @@ then `hyprctl reload && hyprctl configerrors`.
 
 It stops and removes the service, takes the widget off the bar (backing up
 `shell.json`), deletes the plugin folder, the `~/.local/bin/whatson` link,
-the runtime state, the notifications setting and any `whatson` lines in
+the runtime state, the notifications and detection settings and any `whatson` lines in
 `bindings.lua` (backed up first). It keeps the history and the packages;
 remove those with `rm -r ~/.local/share/whatson` and `sudo pacman -Rs songrec`.
 

@@ -19,5 +19,8 @@
   "notifications.label": "Notifications",
   "notifications.description": "Pop up when the song changes",
   "copy": "Copy artist and title",
-  "copied": "Copied"
+  "copied": "Copied",
+  "detection.label": "Automatic detection",
+  "detection.description": "Listen every 30 s while cliamp plays",
+  "detection.paused": "Paused · ▶ still identifies"
 }
