@@ -4,7 +4,7 @@ Identify the song playing on internet radio in
 [cliamp](https://github.com/bjarneo/cliamp), for stations whose stream sends
 no song titles, and show it in the [Omarchy](https://omarchy.org) bar.
 
-![The whatson card open below its bar icon: the current song with an equalizer, copy and identify buttons, the last three songs played, a Show history button and a Notifications switch](docs/widget.png)
+![The whatson card open below its bar icon: the current song with an equalizer, copy and identify buttons, the last three songs played, a Show history button, and switches for Automatic detection and Notifications](docs/widget.png)
 
 While cliamp plays, a small background service records ~12 s of cliamp's
 own audio about every 30 s and asks Shazam via
