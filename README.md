@@ -20,6 +20,9 @@ the world clock:
 - **left click**: a card with the current song, the last three played, and
   **Show history** for the last 20 (H does the same, Esc closes)
 - **right click**, or ▶ in the card: identify right now
+- **copy** (beside ▶ for the current song, or in place of the time when you
+  hover over a song in the list; C copies the current one): puts
+  "Artist - Title" on the clipboard, ready to paste into Spotify's search
 - **middle click**, or the Notifications switch in the card: turn
   notifications on or off
 

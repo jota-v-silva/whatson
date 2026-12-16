@@ -18,5 +18,7 @@
     "other": "%1 vezes"
   },
   "notifications.label": "Notificações",
-  "notifications.description": "Avisar quando a música muda"
+  "notifications.description": "Avisar quando a música muda",
+  "copy": "Copiar artista e título",
+  "copied": "Copiado"
 }

@@ -15,7 +15,9 @@ import qs.Ui
 //
 // Bar icon: left click opens the card, right click identifies now, middle
 // click turns notifications on or off.
-// Card keys: H shows or hides the history, I identifies now, Esc closes.
+// Card keys: H shows or hides the history, I identifies now, C copies the
+// current song, Esc closes. Copy buttons put "Artist - Title" on the
+// clipboard, ready to paste into Spotify's search.
 Panel {
   id: root
   moduleName: "jota-silva.whatson"
@@ -93,6 +95,17 @@ Panel {
     return new Date(epoch * 1000).toLocaleTimeString(Qt.locale(Commons.I18n.formatLocale), "HH:mm")
   }
 
+  // "Artist - Title", for pasting into a music app's search. Handed to wl-copy
+  // as its own argument, never through a shell.
+  property string copiedKey: ""
+  function copySong(song, key) {
+    if (!song || !song.title) return
+    var artist = String(song.artist || "").trim(), title = String(song.title).trim()
+    Quickshell.execDetached(["wl-copy", "--", artist !== "" ? artist + " - " + title : title])
+    root.copiedKey = key
+    copiedTimer.restart()
+  }
+
   function identify() {
     if (!identifyProc.running) identifyProc.running = true
   }
@@ -131,6 +144,12 @@ Panel {
     running: true
     repeat: true
     onTriggered: stateFile.reload()
+  }
+
+  Timer {
+    id: copiedTimer
+    interval: 1500
+    onTriggered: root.copiedKey = ""
   }
 
   Process {
@@ -181,6 +200,7 @@ Panel {
         var key = String(text).toLowerCase()
         if (key === "h") root.showHistory = !root.showHistory
         else if (key === "i") root.identify()
+        else if (key === "c") root.copySong(root.current, "current")
       }
 
       Flickable {
@@ -220,13 +240,25 @@ Panel {
               }
             }
             trailingControl: Component {
-              PanelActionButton {
-                iconText: "󰐊"
-                tooltipText: strings.t("identify")
-                foreground: root.foreground
-                fontFamily: root.fontFamily
-                enabled: !root.listening
-                onClicked: root.identify()
+              Row {
+                spacing: Style.space(4)
+
+                PanelActionButton {
+                  visible: root.current !== null
+                  iconText: root.copiedKey === "current" ? "󰄬" : "󰆏"
+                  tooltipText: strings.t(root.copiedKey === "current" ? "copied" : "copy")
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  onClicked: root.copySong(root.current, "current")
+                }
+                PanelActionButton {
+                  iconText: "󰐊"
+                  tooltipText: strings.t("identify")
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  enabled: !root.listening
+                  onClicked: root.identify()
+                }
               }
             }
           }
@@ -258,14 +290,22 @@ Panel {
               model: root.shownSongs
 
               Item {
+                id: songRow
                 required property var modelData
+                required property int index
+                readonly property string copyKey: "row:" + modelData.time + ":" + modelData.title
+                readonly property bool copied: root.copiedKey === copyKey
+                // The copy button takes the time's place while the row is hovered.
+                readonly property bool showCopy: rowHover.hovered || copied
                 width: parent.width
-                implicitHeight: Math.max(songColumn.implicitHeight, timeText.implicitHeight)
+                implicitHeight: Math.max(songColumn.implicitHeight, trailing.height)
+
+                HoverHandler { id: rowHover }
 
                 Column {
                   id: songColumn
                   anchors.left: parent.left
-                  anchors.right: timeText.left
+                  anchors.right: trailing.left
                   anchors.rightMargin: Style.space(10)
                   spacing: Style.space(1)
 
@@ -290,28 +330,49 @@ Panel {
                   }
                 }
 
-                Column {
-                  id: timeText
+                Item {
+                  id: trailing
                   anchors.right: parent.right
                   anchors.top: parent.top
-                  spacing: Style.space(1)
+                  width: Math.max(timeText.implicitWidth, copyButton.width)
+                  height: Math.max(timeText.implicitHeight, copyButton.height)
 
-                  Text {
+                  PanelActionButton {
+                    id: copyButton
                     anchors.right: parent.right
-                    text: root.playedAt(modelData.time)
-                    textFormat: Text.PlainText
-                    color: root.dim
-                    font.family: root.fontFamily
-                    font.pixelSize: Style.font.bodySmall
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: songRow.showCopy
+                    iconText: songRow.copied ? "󰄬" : "󰆏"
+                    tooltipText: strings.t(songRow.copied ? "copied" : "copy")
+                    foreground: root.foreground
+                    fontFamily: root.fontFamily
+                    onClicked: root.copySong(songRow.modelData, songRow.copyKey)
                   }
-                  Text {
+
+                  Column {
+                    id: timeText
                     anchors.right: parent.right
-                    visible: (modelData.plays || 1) > 1
-                    text: strings.tn("plays", modelData.plays || 1).arg(Commons.I18n.formatNumber(modelData.plays || 1))
-                    textFormat: Text.PlainText
-                    color: root.dim
-                    font.family: root.fontFamily
-                    font.pixelSize: Style.font.caption
+                    anchors.top: parent.top
+                    visible: !songRow.showCopy
+                    spacing: Style.space(1)
+
+                    Text {
+                      anchors.right: parent.right
+                      text: root.playedAt(modelData.time)
+                      textFormat: Text.PlainText
+                      color: root.dim
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.bodySmall
+                    }
+                    Text {
+                      anchors.right: parent.right
+                      visible: (modelData.plays || 1) > 1
+                      text: strings.tn("plays", modelData.plays || 1).arg(Commons.I18n.formatNumber(modelData.plays || 1))
+                      textFormat: Text.PlainText
+                      color: root.dim
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.caption
+                    }
                   }
                 }
               }
