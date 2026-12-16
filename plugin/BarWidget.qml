@@ -41,6 +41,60 @@ Panel {
   readonly property bool notificationsOn: notifyOverride !== null ? notifyOverride : status.notify !== false
   readonly property var current: status.current || null
   readonly property bool currentFresh: current !== null && current.fresh === true
+  // cliamp is playing (not paused or stopped) and the last samples were a
+  // song, not talk or ads: the equalizer moves.
+  readonly property bool songPlaying: status.songPlaying === true
+
+  // A few bars bouncing out of step while a song plays, settling into short
+  // still bars when it doesn't. It only moves while the card is open, and not
+  // at all with animations turned off.
+  component Equalizer: Row {
+    id: eq
+    property bool playing: false
+    property color color: Commons.Color.foreground
+    property real barWidth: Style.space(3)
+    property real maxHeight: Style.space(14)
+    readonly property bool animating: playing && Style.duration(100) > 0
+    spacing: Style.space(2)
+    height: maxHeight
+
+    Repeater {
+      // Different rhythms per bar so they never line up.
+      model: [ { up: 380, down: 300, peak: 1.0 }, { up: 260, down: 420, peak: 0.7 },
+               { up: 450, down: 330, peak: 0.9 }, { up: 310, down: 270, peak: 0.6 } ]
+
+      Item {
+        required property var modelData
+        width: eq.barWidth
+        height: eq.maxHeight
+
+        Rectangle {
+          id: bar
+          readonly property real rest: 0.25
+          property real level: rest
+          anchors.bottom: parent.bottom
+          width: parent.width
+          height: Math.max(2, Math.round(eq.maxHeight * level))
+          radius: Style.cornerRadius > 0 ? width / 2 : 0
+          color: eq.color
+          opacity: eq.playing ? 1 : 0.5
+
+          SequentialAnimation {
+            running: eq.animating
+            loops: Animation.Infinite
+            NumberAnimation { target: bar; property: "level"; to: modelData.peak; duration: modelData.up; easing.type: Easing.Linear }
+            NumberAnimation { target: bar; property: "level"; to: 0.2; duration: modelData.down; easing.type: Easing.Linear }
+            onRunningChanged: if (!running) settle.restart()
+          }
+          NumberAnimation {
+            id: settle
+            target: bar; property: "level"; to: bar.rest
+            duration: Style.duration(180); easing.type: Easing.OutCubic
+          }
+        }
+      }
+    }
+  }
   // History, newest first, without the song that is playing now.
   readonly property var played: {
     var list = Array.isArray(status.recent) ? status.recent : []
@@ -90,10 +144,6 @@ Panel {
     return when.toLocaleDateString(locale, "d MMM") + " " + time
   }
 
-  function sinceText(epoch) {
-    if (!epoch) return ""
-    return new Date(epoch * 1000).toLocaleTimeString(Qt.locale(Commons.I18n.formatLocale), "HH:mm")
-  }
 
   // "Artist - Title", for pasting into a music app's search. Handed to wl-copy
   // as its own argument, never through a shell.
@@ -226,9 +276,7 @@ Panel {
             fontFamily: root.fontFamily
             title: root.current ? root.plain(root.current.title) : strings.t("hero.nothing")
             meta: root.current ? root.plain(root.current.artist) : strings.t("hero.nothingMeta")
-            detail: root.listening ? "…"
-                  : root.currentFresh ? strings.t("hero.now")
-                  : root.current ? root.sinceText(root.current.since) : ""
+            detail: root.listening ? "…" : ""
             iconOpacity: root.currentFresh ? 1.0 : 0.5
             iconComponent: Component {
               Text {
@@ -242,6 +290,14 @@ Panel {
             trailingControl: Component {
               Row {
                 spacing: Style.space(4)
+
+                Equalizer {
+                  visible: root.current !== null && !root.listening
+                  anchors.verticalCenter: parent.verticalCenter
+                  playing: root.songPlaying && root.opened
+                  color: root.foreground
+                  rightPadding: Style.space(6)
+                }
 
                 PanelActionButton {
                   visible: root.current !== null

@@ -26,9 +26,10 @@ the world clock:
 - **middle click**, or the Notifications switch in the card: turn
   notifications on or off
 
-The icon dims while a manual identify is listening. "Now" in the card means
-the song was heard in the last 5 minutes; after that it shows the time it was
-last heard.
+The icon dims while a manual identify is listening. The small equalizer
+beside the song moves while a song is playing. It stops when cliamp is paused
+or stopped, after two samples in a row without a match (about a minute of talk,
+jingles or ads), or when the song hasn't been heard for 5 minutes.
 
 ## Commands
 
@@ -50,7 +51,8 @@ whatson notifications [on|off|toggle]   # song-change popups; no argument prints
 - Tuning, via environment variables on the service (`systemctl --user edit
   whatson-watch`): `WHATSON_SECONDS` (sample length, 12),
   `WHATSON_INTERVAL` (pause between samples, 18), `WHATSON_FRESH_SECONDS`
-  (how long a song counts as "now", 300).
+  (how long a song counts as "now", 300), `WHATSON_MISSES` (samples without a
+  match before the equalizer stops, 2).
 
 ### Notifications
 

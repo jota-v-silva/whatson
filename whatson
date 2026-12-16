@@ -22,9 +22,13 @@ RECORD_SECONDS=${WHATSON_SECONDS:-12}
 INTERVAL=${WHATSON_INTERVAL:-18}
 # A song not heard again for this long is shown as "last heard", not "now".
 FRESH_SECONDS=${WHATSON_FRESH_SECONDS:-300}
+# This many samples in a row without a match (about 30 s each) means talk or
+# ads rather than a song: the widget's equalizer stops.
+MISSES_FOR_NO_SONG=${WHATSON_MISSES:-2}
 
 RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$UID}/whatson
 CURRENT_FILE=$RUNTIME_DIR/current   # epoch, artist, title (tab-separated)
+MISSES_FILE=$RUNTIME_DIR/misses     # samples in a row with no song (talk, ads)
 STATE_FILE=$RUNTIME_DIR/state.json  # what the bar widget reads
 BUSY_FILE=$RUNTIME_DIR/busy
 LOCK_FILE=$RUNTIME_DIR/lock         # one recording at a time
@@ -169,6 +173,7 @@ heard() {
   mkdir -p "$RUNTIME_DIR"
   [[ -f $CURRENT_FILE ]] && IFS=$'\t' read -r _ cur_artist cur_title <"$CURRENT_FILE"
   printf '%s\t%s\t%s\n' "$now" "$artist" "$title" >"$CURRENT_FILE"
+  echo 0 >"$MISSES_FILE"
   if [[ $(song_key "$artist" "$title") == "$(song_key "$cur_artist" "$cur_title")" ]]; then
     return 1
   fi
@@ -217,6 +222,21 @@ cmd_identify() {
   echo "${artist:+$artist — }$title"
 }
 
+# Sleep between samples, but notice cliamp pausing, stopping or closing within
+# a couple of seconds, so the widget's equalizer stops with it.
+wait_for_next_sample() {
+  local waited=0 stream
+  while ((waited < INTERVAL)); do
+    sleep 2
+    waited=$((waited + 2))
+    stream=$(cliamp_stream)
+    if ! player_running || [[ -z $stream || ${stream#* } == true ]]; then
+      write_state
+      return
+    fi
+  done
+}
+
 cmd_watch() {
   need parec songrec jq flock timeout pactl pgrep
   mkdir -p "$RUNTIME_DIR" "$DATA_DIR"
@@ -249,22 +269,31 @@ cmd_watch() {
           log "now playing: ${artist:+$artist — }$title"
           auto_notify "$title" "$artist"
         fi
-        write_state
+      else
+        # No match: talk, a jingle, an ad, or a gap. Keep the current song,
+        # but count it: a few in a row means no song is playing.
+        echo $(($(cat "$MISSES_FILE" 2>/dev/null || echo 0) + 1)) >"$MISSES_FILE"
       fi
-      # No match: talk, a jingle, an ad, or a gap. Keep the current song.
+      write_state
       rm -f "$TMP_WAV"
       flock -u 9
     fi
     exec 9>&-
-    sleep "$INTERVAL"
+    wait_for_next_sample
   done
 }
 
 cmd_status() {
   local listening=false watching=false player=false notify=true
   local cur_time=0 cur_artist="" cur_title="" fresh=false now
+  local playing=false song_playing=false misses=0 stream
   now=$(date +%s)
   player_running && player=true
+  # Playing: cliamp has an audio stream and it isn't paused.
+  stream=$(cliamp_stream)
+  [[ $player == true && -n $stream && ${stream#* } == false ]] && playing=true
+  misses=$(cat "$MISSES_FILE" 2>/dev/null || echo 0)
+  [[ $misses =~ ^[0-9]+$ ]] || misses=0
   [[ -f $BUSY_FILE ]] && kill -0 "$(cat "$BUSY_FILE" 2>/dev/null)" 2>/dev/null && listening=true
   [[ -f $WATCH_PID ]] && kill -0 "$(cat "$WATCH_PID" 2>/dev/null)" 2>/dev/null && watching=true
   notifications_on || notify=false
@@ -272,17 +301,19 @@ cmd_status() {
     IFS=$'\t' read -r cur_time cur_artist cur_title <"$CURRENT_FILE"
     ((now - ${cur_time:-0} <= FRESH_SECONDS)) && fresh=true
   fi
+  [[ $playing == true && $fresh == true ]] && ((misses < MISSES_FOR_NO_SONG)) && song_playing=true
 
   local recent='[]'
   [[ -s $HISTORY_FILE ]] && recent=$(tail -n 20 "$HISTORY_FILE" | tac | jq -R -s -c '
     split("\n") | map(select(length > 0) | split("\t")
       | {time: .[0], artist: (.[1] // ""), title: (.[2] // ""), plays: ((.[3] // "1") | tonumber? // 1)})')
 
-  jq -cn --argjson player "$player" --argjson listening "$listening" \
+  jq -cn --argjson player "$player" --argjson playing "$playing" \
+    --argjson songPlaying "$song_playing" --argjson listening "$listening" \
     --argjson watching "$watching" --argjson notify "$notify" \
     --arg artist "$cur_artist" --arg title "$cur_title" \
     --argjson since "${cur_time:-0}" --argjson fresh "$fresh" --argjson recent "$recent" '
-    {player: $player, listening: $listening, watching: $watching, notify: $notify,
+    {player: $player, playing: $playing, songPlaying: $songPlaying, listening: $listening, watching: $watching, notify: $notify,
      current: (if $title == "" then null else {artist: $artist, title: $title, since: $since, fresh: $fresh} end),
      recent: $recent}'
 }
