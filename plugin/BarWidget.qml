@@ -264,77 +264,76 @@ Panel {
         else if (key === "c") root.copySong(root.current, "current")
       }
 
-      Flickable {
-        id: flick
-        anchors.fill: parent
-        contentWidth: width
-        contentHeight: column.implicitHeight
-        clip: true
-        boundsBehavior: Flickable.StopAtBounds
-        flickableDirection: Flickable.VerticalFlick
-        interactive: contentHeight > height
-        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+      // Only the song list scrolls: the current song, the history button
+      // and the notifications switch stay in view however long the list is.
+      Column {
+        id: column
+        width: parent.width
+        spacing: Style.space(8)
+
+        // Room left for the list inside the card, after the fixed parts.
+        readonly property real cardMax: Math.min(Style.space(620),
+            panel.availableCardHeight > 0 ? panel.availableCardHeight : Style.space(620))
+            - panel.verticalContentInset
+        readonly property real listMax: Math.max(Style.space(96),
+            cardMax - top.implicitHeight - bottom.implicitHeight - spacing * 2)
 
         Column {
-          id: column
-          width: flick.width
+          id: top
+          width: parent.width
           spacing: Style.space(12)
 
-          PanelHero {
-            id: hero
-            width: parent.width
-            foreground: root.foreground
-            fontFamily: root.fontFamily
-            title: root.current ? root.plain(root.current.title) : strings.t("hero.nothing")
-            meta: root.current ? root.plain(root.current.artist) : strings.t("hero.nothingMeta")
-            detail: root.listening ? "…" : ""
-            iconOpacity: root.currentFresh ? 1.0 : 0.5
-            iconComponent: Component {
-              Text {
-                textFormat: Text.PlainText
-                text: "󰝚"
-                color: root.foreground
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.display
-              }
-            }
-            trailingControl: Component {
-              Row {
-                spacing: Style.space(4)
-
-                Equalizer {
-                  visible: root.current !== null && !root.listening
-                  anchors.verticalCenter: parent.verticalCenter
-                  playing: root.songPlaying && root.opened
+            PanelHero {
+              id: hero
+              width: parent.width
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              title: root.current ? root.plain(root.current.title) : strings.t("hero.nothing")
+              meta: root.current ? root.plain(root.current.artist) : strings.t("hero.nothingMeta")
+              detail: root.listening ? "…" : ""
+              iconOpacity: root.currentFresh ? 1.0 : 0.5
+              iconComponent: Component {
+                Text {
+                  textFormat: Text.PlainText
+                  text: "󰝚"
                   color: root.foreground
-                  rightPadding: Style.space(6)
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.display
                 }
+              }
+              trailingControl: Component {
+                Row {
+                  spacing: Style.space(4)
 
-                PanelActionButton {
-                  visible: root.current !== null
-                  iconText: root.copiedKey === "current" ? "󰄬" : "󰆏"
-                  tooltipText: strings.t(root.copiedKey === "current" ? "copied" : "copy")
-                  foreground: root.foreground
-                  fontFamily: root.fontFamily
-                  onClicked: root.copySong(root.current, "current")
-                }
-                PanelActionButton {
-                  iconText: "󰐊"
-                  tooltipText: strings.t("identify")
-                  foreground: root.foreground
-                  fontFamily: root.fontFamily
-                  enabled: !root.listening
-                  onClicked: root.identify()
+                  Equalizer {
+                    visible: root.current !== null && !root.listening
+                    anchors.verticalCenter: parent.verticalCenter
+                    playing: root.songPlaying && root.opened
+                    color: root.foreground
+                    rightPadding: Style.space(6)
+                  }
+
+                  PanelActionButton {
+                    visible: root.current !== null
+                    iconText: root.copiedKey === "current" ? "󰄬" : "󰆏"
+                    tooltipText: strings.t(root.copiedKey === "current" ? "copied" : "copy")
+                    foreground: root.foreground
+                    fontFamily: root.fontFamily
+                    onClicked: root.copySong(root.current, "current")
+                  }
+                  PanelActionButton {
+                    iconText: "󰐊"
+                    tooltipText: strings.t("identify")
+                    foreground: root.foreground
+                    fontFamily: root.fontFamily
+                    enabled: !root.listening
+                    onClicked: root.identify()
+                  }
                 }
               }
             }
-          }
 
           PanelSeparator { foreground: root.foreground }
-
-          Column {
-            width: parent.width
-            spacing: Style.space(8)
 
             PanelSectionHeader {
               text: strings.t(root.showHistory ? "history.header" : "recent.header")
@@ -352,134 +351,160 @@ Panel {
               font.pixelSize: Style.font.bodySmall
               wrapMode: Text.WordWrap
             }
+        }
 
-            Repeater {
-              model: root.shownSongs
+        Flickable {
+          id: listFlick
+          width: parent.width
+          height: Math.min(songList.implicitHeight, column.listMax)
+          visible: root.shownSongs.length > 0
+          contentWidth: width
+          contentHeight: songList.implicitHeight
+          clip: true
+          boundsBehavior: Flickable.StopAtBounds
+          flickableDirection: Flickable.VerticalFlick
+          interactive: contentHeight > height
+          ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
-              Item {
-                id: songRow
-                required property var modelData
-                required property int index
-                readonly property string copyKey: "row:" + modelData.time + ":" + modelData.title
-                readonly property bool copied: root.copiedKey === copyKey
-                // The copy button takes the time's place while the row is hovered.
-                readonly property bool showCopy: rowHover.hovered || copied
-                width: parent.width
-                implicitHeight: Math.max(songColumn.implicitHeight, trailing.height)
+          Column {
+            id: songList
+            width: listFlick.width - (listFlick.interactive ? Style.space(10) : 0)
+            spacing: Style.space(8)
 
-                HoverHandler { id: rowHover }
-
-                Column {
-                  id: songColumn
-                  anchors.left: parent.left
-                  anchors.right: trailing.left
-                  anchors.rightMargin: Style.space(10)
-                  spacing: Style.space(1)
-
-                  Text {
-                    width: parent.width
-                    text: root.plain(modelData.title)
-                    textFormat: Text.PlainText
-                    color: root.foreground
-                    font.family: root.fontFamily
-                    font.pixelSize: Style.font.body
-                    elide: Text.ElideRight
-                  }
-                  Text {
-                    width: parent.width
-                    visible: text !== ""
-                    text: root.plain(modelData.artist)
-                    textFormat: Text.PlainText
-                    color: root.dim
-                    font.family: root.fontFamily
-                    font.pixelSize: Style.font.bodySmall
-                    elide: Text.ElideRight
-                  }
-                }
+              Repeater {
+                model: root.shownSongs
 
                 Item {
-                  id: trailing
-                  anchors.right: parent.right
-                  anchors.top: parent.top
-                  width: Math.max(timeText.implicitWidth, copyButton.width)
-                  height: Math.max(timeText.implicitHeight, copyButton.height)
+                  id: songRow
+                  required property var modelData
+                  required property int index
+                  readonly property string copyKey: "row:" + modelData.time + ":" + modelData.title
+                  readonly property bool copied: root.copiedKey === copyKey
+                  // The copy button takes the time's place while the row is hovered.
+                  readonly property bool showCopy: rowHover.hovered || copied
+                  width: parent.width
+                  implicitHeight: Math.max(songColumn.implicitHeight, trailing.height)
 
-                  PanelActionButton {
-                    id: copyButton
-                    anchors.right: parent.right
-                    anchors.verticalCenter: parent.verticalCenter
-                    visible: songRow.showCopy
-                    iconText: songRow.copied ? "󰄬" : "󰆏"
-                    tooltipText: strings.t(songRow.copied ? "copied" : "copy")
-                    foreground: root.foreground
-                    fontFamily: root.fontFamily
-                    onClicked: root.copySong(songRow.modelData, songRow.copyKey)
-                  }
+                  HoverHandler { id: rowHover }
 
                   Column {
-                    id: timeText
-                    anchors.right: parent.right
-                    anchors.top: parent.top
-                    visible: !songRow.showCopy
+                    id: songColumn
+                    anchors.left: parent.left
+                    anchors.right: trailing.left
+                    anchors.rightMargin: Style.space(10)
                     spacing: Style.space(1)
 
                     Text {
-                      anchors.right: parent.right
-                      text: root.playedAt(modelData.time)
+                      width: parent.width
+                      text: root.plain(modelData.title)
+                      textFormat: Text.PlainText
+                      color: root.foreground
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.body
+                      elide: Text.ElideRight
+                    }
+                    Text {
+                      width: parent.width
+                      visible: text !== ""
+                      text: root.plain(modelData.artist)
                       textFormat: Text.PlainText
                       color: root.dim
                       font.family: root.fontFamily
                       font.pixelSize: Style.font.bodySmall
+                      elide: Text.ElideRight
                     }
-                    Text {
+                  }
+
+                  Item {
+                    id: trailing
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    width: Math.max(timeText.implicitWidth, copyButton.width)
+                    height: Math.max(timeText.implicitHeight, copyButton.height)
+
+                    PanelActionButton {
+                      id: copyButton
                       anchors.right: parent.right
-                      visible: (modelData.plays || 1) > 1
-                      text: strings.tn("plays", modelData.plays || 1).arg(Commons.I18n.formatNumber(modelData.plays || 1))
-                      textFormat: Text.PlainText
-                      color: root.dim
-                      font.family: root.fontFamily
-                      font.pixelSize: Style.font.caption
+                      anchors.verticalCenter: parent.verticalCenter
+                      visible: songRow.showCopy
+                      iconText: songRow.copied ? "󰄬" : "󰆏"
+                      tooltipText: strings.t(songRow.copied ? "copied" : "copy")
+                      foreground: root.foreground
+                      fontFamily: root.fontFamily
+                      onClicked: root.copySong(songRow.modelData, songRow.copyKey)
+                    }
+
+                    Column {
+                      id: timeText
+                      anchors.right: parent.right
+                      anchors.top: parent.top
+                      visible: !songRow.showCopy
+                      spacing: Style.space(1)
+
+                      Text {
+                        anchors.right: parent.right
+                        text: root.playedAt(modelData.time)
+                        textFormat: Text.PlainText
+                        color: root.dim
+                        font.family: root.fontFamily
+                        font.pixelSize: Style.font.bodySmall
+                      }
+                      Text {
+                        anchors.right: parent.right
+                        visible: (modelData.plays || 1) > 1
+                        text: strings.tn("plays", modelData.plays || 1).arg(Commons.I18n.formatNumber(modelData.plays || 1))
+                        textFormat: Text.PlainText
+                        color: root.dim
+                        font.family: root.fontFamily
+                        font.pixelSize: Style.font.caption
+                      }
                     }
                   }
                 }
               }
-            }
           }
+        }
 
-          Button {
-            visible: root.played.length > root.recentCount
-            width: parent.width
-            text: strings.t(root.showHistory ? "history.hide" : "history.show")
-            fontSize: Style.font.bodySmall
-            foreground: root.foreground
-            fontFamily: root.fontFamily
-            bordered: true
-            onClicked: root.showHistory = !root.showHistory
-          }
+        Column {
+          id: bottom
+          width: parent.width
+          topPadding: Style.space(4)
+          spacing: Style.space(12)
+
+            Button {
+              visible: root.played.length > root.recentCount
+              width: parent.width
+              text: strings.t(root.showHistory ? "history.hide" : "history.show")
+              fontSize: Style.font.bodySmall
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              bordered: true
+              onClicked: root.showHistory = !root.showHistory
+            }
 
           PanelSeparator { foreground: root.foreground }
 
-          Toggle {
-            width: parent.width
-            label: strings.t("notifications.label")
-            description: strings.t("notifications.description")
-            checked: root.notificationsOn
-            foreground: root.foreground
-            fontFamily: root.fontFamily
-            onClicked: root.toggleNotifications()
-          }
+            Toggle {
+              width: parent.width
+              label: strings.t("notifications.label")
+              description: strings.t("notifications.description")
+              checked: root.notificationsOn
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              onClicked: root.toggleNotifications()
+            }
 
-          // Only when something is wrong: the service that finds the songs is down.
-          Text {
-            visible: !root.watching
-            width: parent.width
-            text: strings.t("footer.notWatching")
-            textFormat: Text.PlainText
-            color: root.bar ? root.bar.urgent : Commons.Color.urgent
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.caption
-            wrapMode: Text.WordWrap
-          }
+            // Only when something is wrong: the service that finds the songs is down.
+            Text {
+              visible: !root.watching
+              width: parent.width
+              text: strings.t("footer.notWatching")
+              textFormat: Text.PlainText
+              color: root.bar ? root.bar.urgent : Commons.Color.urgent
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.WordWrap
+            }
         }
       }
     }
