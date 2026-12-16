@@ -12,6 +12,7 @@ and shows the artist and title.
 whatson identify   # record, recognise, notify, remember
 whatson status     # JSON for the bar: text, tooltip, class (listening|idle), last, player
 whatson history    # notification with the last 10 songs
+whatson notifications [on|off|toggle]   # identify's popups; no argument prints the state
 ```
 
 - Last song: `$XDG_RUNTIME_DIR/whatson/last` (cleared at logout)
@@ -19,13 +20,24 @@ whatson history    # notification with the last 10 songs
 - A busy-lock (`flock`) ignores clicks while one identification is running.
 - `WHATSON_SECONDS=20 whatson identify` records for longer.
 
+### Turning notifications off
+
+`whatson notifications off` (or middle-click the bar widget) silences
+identify's popups: "Listening…", the result and "No match". Songs are still
+saved, shown in the widget's tooltip and printed by `whatson identify`.
+`whatson history` still notifies, because you asked for it. The setting
+persists as the file `~/.config/whatson/notifications-off`.
+`WHATSON_NOTIFY=0` or `WHATSON_NOTIFY=1` overrides it for one run, for example
+`WHATSON_NOTIFY=0 whatson identify`.
+
 ## Bar widget
 
 Current Omarchy's top bar is the Omarchy shell (Quickshell), not Waybar, so the
 widget is a shell plugin in `plugin/` (id `jota-silva.whatson`):
 
 - shown only while `cliamp` is running (polls `whatson status` every 5 s)
-- left click: `whatson identify`; right click: `whatson history`
+- left click: `whatson identify`; right click: `whatson history`;
+  middle click: turn notifications on/off (the tooltip shows which)
 - dims while listening, using the theme's bar colours
 
 ## Setup
@@ -57,7 +69,8 @@ then `hyprctl reload && hyprctl configerrors`.
 ```
 
 It takes the widget off the bar (backing up `shell.json`), deletes the plugin
-folder, the `~/.local/bin/whatson` link, the runtime state and any `whatson`
+folder, the `~/.local/bin/whatson` link, the runtime state, the
+notifications setting (`~/.config/whatson`) and any `whatson`
 lines in `bindings.lua` (backed up first). It keeps the history and the
 packages; remove those with `rm -r ~/.local/share/whatson` and
 `sudo pacman -Rs songrec`.

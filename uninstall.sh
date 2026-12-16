@@ -14,7 +14,7 @@ fi
 
 rm -rf "$HOME/.config/omarchy/plugins/$plugin_id"
 [[ -L $HOME/.local/bin/whatson ]] && rm "$HOME/.local/bin/whatson"
-rm -rf "${XDG_RUNTIME_DIR:-/run/user/$UID}/whatson"
+rm -rf "${XDG_RUNTIME_DIR:-/run/user/$UID}/whatson" "${XDG_CONFIG_HOME:-$HOME/.config}/whatson"
 
 bindings=$HOME/.config/hypr/bindings.lua
 if grep -q 'whatson' "$bindings" 2>/dev/null; then

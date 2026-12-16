@@ -1,5 +1,7 @@
 {
   "tooltip.idle": "Clique esquerdo: identificar o que está a tocar · Clique direito: histórico",
   "tooltip.last": "Última: %1\nClique esquerdo: identificar · Clique direito: histórico",
-  "tooltip.listening": "A ouvir…"
+  "tooltip.listening": "A ouvir…",
+  "tooltip.notifyOn": "Clique do meio: desligar notificações",
+  "tooltip.notifyOff": "Notificações desligadas · Clique do meio: ligar"
 }

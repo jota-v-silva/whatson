@@ -5,6 +5,9 @@
 #   whatson identify   record ~12 s of speaker output and recognise it
 #   whatson status     JSON for the bar widget (text, tooltip, class, player)
 #   whatson history    notification with the last 10 songs
+#   whatson notifications [on|off|toggle]
+#                      turn identify's popups on or off (no argument: print state);
+#                      WHATSON_NOTIFY=0|1 overrides it for one run
 
 set -uo pipefail
 
@@ -16,6 +19,8 @@ BUSY_FILE=$RUNTIME_DIR/busy
 LOCK_FILE=$RUNTIME_DIR/lock
 DATA_DIR=${XDG_DATA_HOME:-$HOME/.local/share}/whatson
 HISTORY_FILE=$DATA_DIR/history.log
+CONFIG_DIR=${XDG_CONFIG_HOME:-$HOME/.config}/whatson
+MUTE_FILE=$CONFIG_DIR/notifications-off
 ICON=audio-x-generic
 
 # Notification bodies may be read as markup; song titles come from the network.
@@ -26,8 +31,23 @@ notify() {
   notify-send -a "$APP" -i "$ICON" "$summary" "$(printf '%s' "$body" | escape)"
 }
 
+# Identify's popups (listening, result, errors) respect the on/off setting;
+# history is asked for explicitly, so it always notifies.
+notifications_on() {
+  case ${WHATSON_NOTIFY:-} in
+    0 | off | false | no) return 1 ;;
+    1 | on | true | yes) return 0 ;;
+  esac
+  [[ ! -e $MUTE_FILE ]]
+}
+
+auto_notify() {
+  notifications_on || return 0
+  notify "$@"
+}
+
 fail() {
-  notify "$1" "$2"
+  auto_notify "$1" "$2"
   echo "whatson: $1: $2" >&2
   exit 1
 }
@@ -36,14 +56,14 @@ need() {
   local missing=()
   for cmd in "$@"; do command -v "$cmd" >/dev/null || missing+=("$cmd"); done
   if ((${#missing[@]})); then
-    notify "whatson" "Missing: ${missing[*]}"
+    auto_notify "whatson" "Missing: ${missing[*]}"
     echo "whatson: missing ${missing[*]}" >&2
     exit 1
   fi
 }
 
 cmd_identify() {
-  need parec songrec jq notify-send flock timeout
+  need parec songrec jq flock timeout
   mkdir -p "$RUNTIME_DIR" "$DATA_DIR"
 
   # Busy-lock: a second click while one is running is ignored.
@@ -55,7 +75,7 @@ cmd_identify() {
   trap 'rm -f "${TMP_WAV:-}" "$BUSY_FILE"' EXIT
   echo $$ >"$BUSY_FILE"
 
-  notify "Listening…" "Recording ${RECORD_SECONDS} s of what's playing"
+  auto_notify "Listening…" "Recording ${RECORD_SECONDS} s of what's playing"
 
   timeout "$RECORD_SECONDS" parec -d @DEFAULT_MONITOR@ --file-format=wav "$TMP_WAV" 2>/dev/null
   if [[ ! -s $TMP_WAV ]]; then
@@ -74,17 +94,18 @@ cmd_identify() {
   local song="${artist:+$artist — }$title"
   printf '%s\n' "$song" >"$LAST_FILE"
   printf '%s\t%s\n' "$(date '+%Y-%m-%d %H:%M')" "$song" >>"$HISTORY_FILE"
-  notify "$title" "$artist"
+  auto_notify "$title" "$artist"
   echo "$song"
 }
 
 cmd_status() {
-  local class=idle player=false last="" tooltip
+  local class=idle player=false notify=true last="" tooltip
   pgrep -x cliamp >/dev/null && player=true
   if [[ -f $BUSY_FILE ]] && kill -0 "$(cat "$BUSY_FILE" 2>/dev/null)" 2>/dev/null; then
     class=listening
   fi
   [[ -f $LAST_FILE ]] && last=$(head -n1 "$LAST_FILE")
+  notifications_on || notify=false
 
   if [[ $class == listening ]]; then
     tooltip="Listening…"
@@ -94,10 +115,12 @@ Left click: identify · Right click: history"
   else
     tooltip="Left click: identify what's playing · Right click: history"
   fi
+  [[ $notify == false ]] && tooltip+="
+Notifications off"
 
   jq -cn --arg text "󰝚" --arg tooltip "$tooltip" --arg class "$class" \
-    --arg last "$last" --argjson player "$player" \
-    '{text: $text, tooltip: $tooltip, class: $class, alt: $class, last: $last, player: $player}'
+    --arg last "$last" --argjson player "$player" --argjson notify "$notify" \
+    '{text: $text, tooltip: $tooltip, class: $class, alt: $class, last: $last, player: $player, notify: $notify}'
 }
 
 cmd_history() {
@@ -106,15 +129,30 @@ cmd_history() {
     notify "whatson history" "Nothing identified yet"
     return
   fi
-  notify "whatson — last 10" "$(tail -n 10 "$HISTORY_FILE" | tac | sed 's/\t/  /')"
+  local recent
+  recent=$(tail -n 10 "$HISTORY_FILE" | tac | sed 's/\t/  /')
+  [[ -t 1 ]] && printf '%s\n' "$recent"
+  notify "whatson — last 10" "$recent"
+}
+
+cmd_notifications() {
+  case ${1:-} in
+    on) rm -f "$MUTE_FILE" ;;
+    off) mkdir -p "$CONFIG_DIR" && : >"$MUTE_FILE" ;;
+    toggle) if [[ -e $MUTE_FILE ]]; then rm -f "$MUTE_FILE"; else mkdir -p "$CONFIG_DIR" && : >"$MUTE_FILE"; fi ;;
+    "") ;;
+    *) echo "usage: whatson notifications [on|off|toggle]" >&2; exit 2 ;;
+  esac
+  if [[ -e $MUTE_FILE ]]; then echo "notifications: off"; else echo "notifications: on"; fi
 }
 
 case ${1:-} in
   identify) cmd_identify ;;
   status) cmd_status ;;
   history) cmd_history ;;
+  notifications) cmd_notifications "${2:-}" ;;
   *)
-    echo "usage: whatson identify|status|history" >&2
+    echo "usage: whatson identify|status|history|notifications [on|off|toggle]" >&2
     exit 2
     ;;
 esac

@@ -1,5 +1,7 @@
 {
   "tooltip.idle": "Left click: identify what's playing · Right click: history",
   "tooltip.last": "Last: %1\nLeft click: identify · Right click: history",
-  "tooltip.listening": "Listening…"
+  "tooltip.listening": "Listening…",
+  "tooltip.notifyOn": "Middle click: turn notifications off",
+  "tooltip.notifyOff": "Notifications off · Middle click: turn on"
 }
