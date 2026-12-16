@@ -20,7 +20,8 @@ the world clock:
 - **left click**: a card with the current song, the last three played, and
   **Show history** for the last 20 (H does the same, Esc closes)
 - **right click**, or ▶ in the card: identify right now
-- **middle click**: turn notifications on or off
+- **middle click**, or the Notifications switch in the card: turn
+  notifications on or off
 
 The icon dims while a manual identify is listening. "Now" in the card means
 the song was heard in the last 5 minutes; after that it shows the time it was
@@ -50,7 +51,8 @@ whatson notifications [on|off|toggle]   # song-change popups; no argument prints
 
 ### Notifications
 
-A new song pops up a notification by default. Middle-click the widget or run
+A new song pops up a notification by default. Use the switch in the card,
+middle-click the widget, or run
 `whatson notifications off` to silence them. Songs are still recorded and
 shown in the widget. The setting is kept in `~/.config/whatson/notifications-off`,
 and `WHATSON_NOTIFY=0` or `WHATSON_NOTIFY=1` overrides it for one run.

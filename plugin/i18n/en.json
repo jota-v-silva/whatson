@@ -12,8 +12,11 @@
   "history.show": "Show history",
   "history.hide": "Show less",
   "identify": "Identify now",
-  "footer.watching": "Identifying automatically · talk and ads are skipped",
   "footer.notWatching": "Not identifying automatically: start whatson-watch.service",
-  "footer.notifyOff": "Notifications off",
-  "plays": { "one": "%1 play", "other": "%1 plays" }
+  "plays": {
+    "one": "%1 play",
+    "other": "%1 plays"
+  },
+  "notifications.label": "Notifications",
+  "notifications.description": "Pop up when the song changes"
 }

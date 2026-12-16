@@ -12,8 +12,11 @@
   "history.show": "Ver histórico",
   "history.hide": "Ver menos",
   "identify": "Identificar agora",
-  "footer.watching": "A identificar automaticamente · conversa e anúncios são ignorados",
   "footer.notWatching": "Identificação automática parada: inicie whatson-watch.service",
-  "footer.notifyOff": "Notificações desligadas",
-  "plays": { "one": "%1 vez", "other": "%1 vezes" }
+  "plays": {
+    "one": "%1 vez",
+    "other": "%1 vezes"
+  },
+  "notifications.label": "Notificações",
+  "notifications.description": "Avisar quando a música muda"
 }

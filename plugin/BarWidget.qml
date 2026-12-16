@@ -29,12 +29,14 @@ Panel {
 
   property var status: ({})
   property bool showHistory: false
-  property bool toggling: false
+  // The switch flips at once; this holds the new value until the state file
+  // has caught up with it.
+  property var notifyOverride: null
 
   readonly property bool playerRunning: status.player === true
   readonly property bool listening: status.listening === true || identifyProc.running
   readonly property bool watching: status.watching === true
-  readonly property bool notificationsOn: status.notify !== false
+  readonly property bool notificationsOn: notifyOverride !== null ? notifyOverride : status.notify !== false
   readonly property var current: status.current || null
   readonly property bool currentFresh: current !== null && current.fresh === true
   // History, newest first, without the song that is playing now.
@@ -97,7 +99,7 @@ Panel {
 
   function toggleNotifications() {
     if (toggleProc.running) return
-    root.toggling = true
+    root.notifyOverride = !root.notificationsOn
     toggleProc.running = true
   }
 
@@ -117,6 +119,7 @@ Panel {
     onFileChanged: reload()
     onLoaded: {
       try { root.status = JSON.parse(text() || "{}") || {} } catch (e) {}
+      if (!toggleProc.running) root.notifyOverride = null
     }
     onLoadFailed: root.status = ({})
   }
@@ -139,7 +142,7 @@ Panel {
   Process {
     id: toggleProc
     command: [root.whatson, "notifications", "toggle"]
-    onRunningChanged: if (!running) { root.toggling = false; stateFile.reload() }
+    onRunningChanged: if (!running) stateFile.reload()
   }
 
   BarIconButton {
@@ -326,12 +329,25 @@ Panel {
             onClicked: root.showHistory = !root.showHistory
           }
 
-          Text {
+          PanelSeparator { foreground: root.foreground }
+
+          Toggle {
             width: parent.width
-            text: (root.watching ? strings.t("footer.watching") : strings.t("footer.notWatching"))
-                + (root.notificationsOn ? "" : " · " + strings.t("footer.notifyOff"))
+            label: strings.t("notifications.label")
+            description: strings.t("notifications.description")
+            checked: root.notificationsOn
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+            onClicked: root.toggleNotifications()
+          }
+
+          // Only when something is wrong: the service that finds the songs is down.
+          Text {
+            visible: !root.watching
+            width: parent.width
+            text: strings.t("footer.notWatching")
             textFormat: Text.PlainText
-            color: root.dim
+            color: root.bar ? root.bar.urgent : Commons.Color.urgent
             font.family: root.fontFamily
             font.pixelSize: Style.font.caption
             wrapMode: Text.WordWrap
