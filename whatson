@@ -1,0 +1,120 @@
+#!/bin/bash
+# whatson — identify the song playing on the speakers (e.g. internet radio in
+# cliamp) with songrec, and show it in a notification and the Omarchy bar.
+#
+#   whatson identify   record ~12 s of speaker output and recognise it
+#   whatson status     JSON for the bar widget (text, tooltip, class, player)
+#   whatson history    notification with the last 10 songs
+
+set -uo pipefail
+
+APP=whatson
+RECORD_SECONDS=${WHATSON_SECONDS:-12}
+RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$UID}/whatson
+LAST_FILE=$RUNTIME_DIR/last
+BUSY_FILE=$RUNTIME_DIR/busy
+LOCK_FILE=$RUNTIME_DIR/lock
+DATA_DIR=${XDG_DATA_HOME:-$HOME/.local/share}/whatson
+HISTORY_FILE=$DATA_DIR/history.log
+ICON=audio-x-generic
+
+# Notification bodies may be read as markup; song titles come from the network.
+escape() { sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
+
+notify() {
+  local summary=$1 body=${2:-}
+  notify-send -a "$APP" -i "$ICON" "$summary" "$(printf '%s' "$body" | escape)"
+}
+
+fail() {
+  notify "$1" "$2"
+  echo "whatson: $1: $2" >&2
+  exit 1
+}
+
+need() {
+  local missing=()
+  for cmd in "$@"; do command -v "$cmd" >/dev/null || missing+=("$cmd"); done
+  if ((${#missing[@]})); then
+    notify "whatson" "Missing: ${missing[*]}"
+    echo "whatson: missing ${missing[*]}" >&2
+    exit 1
+  fi
+}
+
+cmd_identify() {
+  need parec songrec jq notify-send flock timeout
+  mkdir -p "$RUNTIME_DIR" "$DATA_DIR"
+
+  # Busy-lock: a second click while one is running is ignored.
+  exec 9>"$LOCK_FILE"
+  flock -n 9 || exit 0
+
+  # Global, not local: the EXIT trap runs after this function returns.
+  TMP_WAV=$(mktemp --tmpdir="$RUNTIME_DIR" rec.XXXXXX.wav)
+  trap 'rm -f "${TMP_WAV:-}" "$BUSY_FILE"' EXIT
+  echo $$ >"$BUSY_FILE"
+
+  notify "Listening…" "Recording ${RECORD_SECONDS} s of what's playing"
+
+  timeout "$RECORD_SECONDS" parec -d @DEFAULT_MONITOR@ --file-format=wav "$TMP_WAV" 2>/dev/null
+  if [[ ! -s $TMP_WAV ]]; then
+    fail "whatson" "Couldn't record the speaker output"
+  fi
+
+  local json artist title
+  json=$(songrec audio-file-to-recognized-song "$TMP_WAV" 2>/dev/null)
+  artist=$(jq -r '.track.subtitle // empty' <<<"$json" 2>/dev/null | head -c 200 | tr -d '\n')
+  title=$(jq -r '.track.title // empty' <<<"$json" 2>/dev/null | head -c 200 | tr -d '\n')
+
+  if [[ -z $title ]]; then
+    fail "No match" "Couldn't identify this one — try again during the music"
+  fi
+
+  local song="${artist:+$artist — }$title"
+  printf '%s\n' "$song" >"$LAST_FILE"
+  printf '%s\t%s\n' "$(date '+%Y-%m-%d %H:%M')" "$song" >>"$HISTORY_FILE"
+  notify "$title" "$artist"
+  echo "$song"
+}
+
+cmd_status() {
+  local class=idle player=false last="" tooltip
+  pgrep -x cliamp >/dev/null && player=true
+  if [[ -f $BUSY_FILE ]] && kill -0 "$(cat "$BUSY_FILE" 2>/dev/null)" 2>/dev/null; then
+    class=listening
+  fi
+  [[ -f $LAST_FILE ]] && last=$(head -n1 "$LAST_FILE")
+
+  if [[ $class == listening ]]; then
+    tooltip="Listening…"
+  elif [[ -n $last ]]; then
+    tooltip="Last: $last
+Left click: identify · Right click: history"
+  else
+    tooltip="Left click: identify what's playing · Right click: history"
+  fi
+
+  jq -cn --arg text "󰝚" --arg tooltip "$tooltip" --arg class "$class" \
+    --arg last "$last" --argjson player "$player" \
+    '{text: $text, tooltip: $tooltip, class: $class, alt: $class, last: $last, player: $player}'
+}
+
+cmd_history() {
+  need notify-send
+  if [[ ! -s $HISTORY_FILE ]]; then
+    notify "whatson history" "Nothing identified yet"
+    return
+  fi
+  notify "whatson — last 10" "$(tail -n 10 "$HISTORY_FILE" | tac | sed 's/\t/  /')"
+}
+
+case ${1:-} in
+  identify) cmd_identify ;;
+  status) cmd_status ;;
+  history) cmd_history ;;
+  *)
+    echo "usage: whatson identify|status|history" >&2
+    exit 2
+    ;;
+esac
